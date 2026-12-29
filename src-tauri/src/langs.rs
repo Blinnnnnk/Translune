@@ -182,18 +182,25 @@ pub fn qwen_mt_source(source_lang: &str) -> &'static str {
     }
 }
 
-/// Qwen-MT 的目标语言：显式选择时用其英文全称；「自动」时按系统语言规则决定
-/// （原文是系统语言 → 英语；否则 → 系统语言），与通用对话接口的自动规则保持一致。
-pub fn qwen_mt_target(text: &str, target_lang: &str) -> &'static str {
-    if target_lang != "auto" && !target_lang.is_empty() && find(target_lang).is_some() {
-        return en_name(target_lang);
+/// 解析出明确的目标语言代码：显式选择时原样返回；「自动」时按系统语言规则决定
+/// （原文是系统语言 → 英语；否则 → 系统语言）。单词释义与 Qwen-MT 都用它消除「自动」的歧义。
+pub fn resolve_target(text: &str, target_lang: &str) -> &'static str {
+    if target_lang != "auto" && !target_lang.is_empty() {
+        if let Some(l) = find(target_lang) {
+            return l.code;
+        }
     }
     let sys = system_lang_code().unwrap_or("zh");
     if looks_like(text, sys) {
-        en_name("en")
+        "en"
     } else {
-        en_name(sys)
+        sys
     }
+}
+
+/// Qwen-MT 的目标语言：返回目标语言代码对应的英文全称（如 Chinese、English）
+pub fn qwen_mt_target(text: &str, target_lang: &str) -> &'static str {
+    en_name(resolve_target(text, target_lang))
 }
 
 #[cfg(test)]
@@ -243,6 +250,16 @@ mod tests {
         assert_eq!(qwen_mt_source("ja"), "Japanese");
         assert_eq!(qwen_mt_source("auto"), "auto");
         assert_eq!(qwen_mt_target("任何文本", "fr"), "French");
+    }
+
+    #[test]
+    fn explicit_target_resolution() {
+        assert_eq!(resolve_target("bank", "ja"), "ja");
+        assert_eq!(resolve_target("bank", "zh-TW"), "zh-TW");
+        // 自动：原文像系统语言 → 英语；否则 → 系统语言
+        let sys = system_lang_code().unwrap_or("zh");
+        assert_eq!(resolve_target("hello world", "auto"), if sys == "en" { "zh" } else { sys });
+        assert_eq!(resolve_target("你好世界", "auto"), if sys == "zh" { "en" } else { sys });
     }
 
     #[test]

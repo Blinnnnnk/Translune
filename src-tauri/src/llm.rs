@@ -1,4 +1,4 @@
-use crate::langs::{auto_target_rule, prompt_name, qwen_mt_source, qwen_mt_target};
+use crate::langs::{auto_target_rule, prompt_name, qwen_mt_source, qwen_mt_target, resolve_target};
 use crate::styles::Style;
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -419,36 +419,44 @@ pub fn is_single_word(text: &str) -> bool {
     t.chars().any(|c| c.is_alphabetic())
 }
 
-/// 单个词语的词典式释义提示词：第一行首选译名，随后按词性分组列出多种含义，最后例句
-pub fn build_word_system_prompt(style: &Style, source_lang: &str, target_lang: &str) -> String {
+/// 单个词语的词典式释义提示词：第一行首选译名，随后按词性分组列出多种含义，最后例句。
+/// 词性名称与释义必须全部使用目标语言（即「源语言 → 目标语言」词典的词条形式）；
+/// 目标语言为「自动」时先按系统语言规则解析成明确的目标语言，再写入提示词。
+pub fn build_word_system_prompt(style: &Style, source_lang: &str, target_lang: &str, text: &str) -> String {
     let src = if source_lang == "auto" || source_lang.is_empty() {
         "自动检测源语言".to_string()
     } else {
         format!("{}（{}）", prompt_name(source_lang), source_lang)
     };
-    let tgt = if target_lang == "auto" || target_lang.is_empty() {
-        auto_target_rule().0
-    } else {
-        format!("{}（{}）", prompt_name(target_lang), target_lang)
+    let target_code = resolve_target(text, target_lang);
+    let tgt_name = prompt_name(target_code);
+    let tgt = format!("{}（{}）", tgt_name, target_code);
+    // 用具体示例固定「目标语言词典」的形式：英译中给中文词条，中译英给英文词条
+    let example = match target_code {
+        "zh" => "\n示例（源语言英语、目标语言中文，输入 bank 时）：\n银行\n\n名词：① 银行；② 河岸；③ 堤岸\n动词：① 把…存入银行；② 依靠，指望\n例：I went to the bank. → 我去了银行。\n",
+        "en" => "\n示例（源语言中文、目标语言英语，输入「银行」时）：\nbank\n\nnoun: ① a financial institution that accepts deposits and lends money; ② the land along the side of a river\n例：我去银行取钱。 → I went to the bank to withdraw money.\n",
+        _ => "",
     };
     format!(
-        "你是一位专业词典编纂者。用户输入的是单个词语或短语，请给出词典式的详细释义，而不是只给一个译名。\n\n\
+        "你是一位专业词典编纂者。用户输入的是单个词语或短语，请按「源语言 → 目标语言」双语词典的词条形式给出释义，而不是只给一个译名。\n\n\
          翻译方向：{src} → {tgt}。\n\
-         风格：{name}。若该词语在「{name}」所指的领域有专门含义，请优先列出并注明领域。\n\n\
+         最重要的语言要求：整条词条的词性名称，以及每个词性下的所有释义，都必须使用目标语言（{tgt_name}）书写，不得用源语言书写释义。只有两种情况可以使用源语言：① 例句中「→」左侧的原文；② 确有必要说明词形变化、专有名词或无法翻译的术语时，用括号附注（例如英译中时注明「went 是 go 的过去式」）。\n\
+         也就是说：英译中要输出中文词典式的释义（中文词性名 + 中文释义）；中译英要输出英文词典式的释义（如 noun: … 的英文词性名 + 英文释义），而不是用中文解释中文。\n\
+         风格：{name}。若该词语在「{name}」所指的领域有专门含义，请优先列出并注明领域（领域名称同样使用目标语言）。\n\n\
          输出规则：\n\
-         1. 第一行只给出最常用、最贴切的一个译名，不加引号、标签或句末标点。\n\
-         2. 空一行后，只按词性分组：该词有哪几种词性就写几行，每行一种词性，以「词性：」开头（用目标语言的词性名称，如「名词：」「形容词：」「动词：」，英文则用 noun、verb、adjective 等），然后在该词性下用分号分隔列出多种含义，每种含义前加序号，如「名词：① 银行；② 河岸；③ 堤岸」。\n\
+         1. 第一行只给出目标语言中最常用、最贴切的一个译名，不加引号、标签或句末标点。\n\
+         2. 空一行后，只按词性分组：该词在源语言中有哪几种词性就写几行，每行一种词性；行首用目标语言的词性名称，后接冒号（目标语言为中文用「名词：」「形容词：」「动词：」等，目标语言为英语用 noun:、verb:、adjective: 等）；然后在该词性下用分号分隔列出多种含义，每种含义前加序号，释义文字必须用目标语言书写。\n\
          3. 不要为单词没有的词性编造分组，也不要把不同词性混在同一行；每个词性一般给出 2–4 种含义，按常用程度排序。\n\
-         4. 最后给出一到两个简短例句，格式为「例：原文 → 译文」。\n\
-         5. 释义与例句的译文使用目标语言，原文保持不变。\n\
-         6. 专有名词、缩写、代码、公式与数字保持准确。\n\
-         7. 只输出上述内容，不要输出前言、结语或 Markdown 标记。",
+         4. 最后给出一到两个简短例句，格式为「例：原文 → 译文」；原文保留源语言，译文使用目标语言。\n\
+         5. 专有名词、缩写、代码、公式与数字保持准确。\n\
+         6. 只输出上述内容，不要输出前言、结语或 Markdown 标记。\n{example}",
         src = src,
         tgt = tgt,
-        name = style.name
+        tgt_name = tgt_name,
+        name = style.name,
+        example = example
     )
 }
-
 pub fn build_word_user_prompt(text: &str) -> String {
     format!("请给出以下词语的详细释义：\n\n<text>\n{text}\n</text>")
 }
@@ -604,7 +612,7 @@ mod tests {
     #[test]
     fn word_prompt_asks_for_multiple_senses() {
         let style = crate::styles::resolve(&[], "general");
-        let sys = build_word_system_prompt(&style, "auto", "zh");
+        let sys = build_word_system_prompt(&style, "auto", "zh", "bank");
         assert!(sys.contains("词典"));
         assert!(sys.contains("多种含义"));
         assert!(sys.contains("只按词性分组"));
@@ -614,6 +622,37 @@ mod tests {
         let user = build_word_user_prompt("bank");
         assert!(user.contains("详细释义"));
         assert!(user.contains("bank"));
+    }
+
+    #[test]
+    fn word_definitions_are_written_in_the_target_language() {
+        let style = crate::styles::resolve(&[], "general");
+
+        // 英译中：词性名称与释义必须是中文词典形式，并带有中文示例
+        let zh = build_word_system_prompt(&style, "auto", "zh", "bank");
+        assert!(zh.contains("必须使用目标语言（简体中文）书写"));
+        assert!(zh.contains("不得用源语言书写释义"));
+        assert!(zh.contains("名词：① 银行；② 河岸"));
+        assert!(zh.contains("went 是 go 的过去式"));
+        // 中文目标的示例是中文词条，不出现英文词性示例行
+        assert!(!zh.contains("noun: ①"));
+        assert!(!zh.contains("英语（en）"));
+
+        // 中译英：输出英文词典形式（英文词性名 + 英文释义），而不是中译中
+        let en = build_word_system_prompt(&style, "auto", "en", "银行");
+        assert!(en.contains("英语（en）"));
+        assert!(en.contains("noun: ① a financial institution"));
+        assert!(en.contains("中译英要输出英文词典式的释义"));
+        assert!(!en.contains("名词：① 银行"));
+
+        // 目标语言为「自动」时先解析成明确语言：原文像系统语言 → 英语，否则 → 系统语言
+        let auto_zh_word = build_word_system_prompt(&style, "auto", "auto", "银行");
+        let auto_en_word = build_word_system_prompt(&style, "auto", "auto", "bank");
+        let sys = crate::langs::system_lang_code().unwrap_or("zh");
+        if sys == "zh" {
+            assert!(auto_zh_word.contains("英语（en）"));
+            assert!(auto_en_word.contains("简体中文（zh）"));
+        }
     }
 
     #[test]

@@ -166,7 +166,7 @@ pub fn start_task(app: AppHandle, state: State<'_, AppState>, payload: TaskPaylo
     } else {
         llm::RequestKind::Chat {
             system: if word_mode {
-                llm::build_word_system_prompt(&style, &payload.source_lang, &payload.target_lang)
+                llm::build_word_system_prompt(&style, &payload.source_lang, &payload.target_lang, &text)
             } else {
                 llm::build_system_prompt(&payload.mode, &style, &payload.source_lang, &payload.target_lang)
             },

@@ -503,7 +503,7 @@
   }
 
   // 词语释义的排版：第一行首选译名；「词性：…」各行单独成行并突出词性；「例：…」为例句
-  const POS_LINE = /^([\u4e00-\u9fffA-Za-z]{2,12}(?:[ /·、][\u4e00-\u9fffA-Za-z]{2,12})?)\s*[:：]\s*(.*)$/;
+  const POS_LINE = /^(\p{L}[\p{L} \/·、-]{1,15})\s*[:：]\s*(.*)$/u;
 
   function renderWordResult(node, text) {
     node.textContent = '';
