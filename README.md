@@ -107,4 +107,4 @@ node tools/mock-llm.mjs 18787
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 Guangyu Jiang
+[MIT](LICENSE) © 2026 Blinnnnnk

@@ -3,7 +3,7 @@ name = "translune"
 version = "0.1.0"
 edition = "2021"
 description = "Translune 译境 — 快速唤醒的 AI 翻译 / 润色桌面工具"
-authors = ["Guangyu Jiang"]
+authors = ["Blinnnnnk"]
 publish = false
 
 [build-dependencies]
