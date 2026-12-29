@@ -4,13 +4,11 @@
 
 ## 界面预览
 
-主界面：
+<p>主界面（1120×700）：</p>
+<p><img src="docs/screenshots/main.png" width="800" alt="主界面"></p>
 
-![主界面](docs/screenshots/main.png)
-
-唤醒小窗（连按两次 Ctrl+C 时在光标旁弹出，与主界面同风格）：
-
-![唤醒小窗](docs/screenshots/quick.png)
+<p>唤醒小窗（540×470，约为界面一半大小；连按两次 Ctrl+C 时在光标旁弹出，与主界面同风格）：</p>
+<p><img src="docs/screenshots/quick.png" width="386" alt="唤醒小窗"></p>
 
 ## 核心功能
 
