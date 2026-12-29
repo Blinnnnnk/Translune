@@ -1,0 +1,630 @@
+use crate::langs::{auto_target_rule, prompt_name, qwen_mt_source, qwen_mt_target};
+use crate::styles::Style;
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Clone)]
+pub struct LlmClient {
+    http: reqwest::Client,
+}
+
+impl LlmClient {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(300))
+            .user_agent("Translune/0.1")
+            .build()
+            .unwrap_or_default();
+        Self { http }
+    }
+
+    /// 流式调用 OpenAI 兼容的 /chat/completions 接口
+    pub async fn stream_chat<F>(
+        &self,
+        req: &ChatRequest,
+        cancel: Arc<AtomicBool>,
+        mut on_delta: F,
+    ) -> Result<StreamOutcome, String>
+    where
+        F: FnMut(&str) + Send,
+    {
+        let url = normalize_endpoint(&req.base_url);
+        let body = req.body(true);
+
+        let mut rb = self
+            .http
+            .post(&url)
+            .header("Accept", "text/event-stream")
+            .json(&body);
+        let key = req.api_key.trim();
+        if !key.is_empty() {
+            rb = rb.header("Authorization", format!("Bearer {key}"));
+        }
+
+        let resp = rb.send().await.map_err(|e| net_error(&e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(friendly_error(status, &text));
+        }
+
+        let is_sse = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.contains("text/event-stream"))
+            .unwrap_or(false);
+
+        if !is_sse {
+            // 服务端未启用流式：一次性返回完整 JSON
+            let text = resp.text().await.map_err(|e| format!("读取响应失败：{e}"))?;
+            let v: Value = serde_json::from_str(&text).map_err(|_| "模型返回了无法解析的响应".to_string())?;
+            if let Some(err) = v.get("error") {
+                return Err(error_text(err));
+            }
+            let content = extract_delta(&v).ok_or_else(|| "模型返回内容为空".to_string())?;
+            on_delta(&content);
+            return Ok(StreamOutcome {
+                text: content,
+                cancelled: false,
+            });
+        }
+
+        let mut stream = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut joiner = StreamJoiner::new(req.cumulative_stream());
+
+        while let Some(chunk) = stream.next().await {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok(StreamOutcome {
+                    text: joiner.text().to_string(),
+                    cancelled: true,
+                });
+            }
+            let chunk = chunk.map_err(|e| format!("读取模型输出中断：{e}"))?;
+            buf.extend_from_slice(&chunk);
+            while let Some(pos) = buf.iter().position(|b| *b == b'\n') {
+                let line_bytes: Vec<u8> = buf.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line_bytes);
+                if let Some(delta) = parse_sse_line(line.trim_end_matches(['\r', '\n']))? {
+                    let piece = joiner.push(&delta);
+                    if !piece.is_empty() {
+                        on_delta(&piece);
+                    }
+                }
+            }
+        }
+
+        if !buf.is_empty() {
+            let line = String::from_utf8_lossy(&buf);
+            if let Some(delta) = parse_sse_line(line.trim_end_matches(['\r', '\n']))? {
+                let piece = joiner.push(&delta);
+                if !piece.is_empty() {
+                    on_delta(&piece);
+                }
+            }
+        }
+
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(StreamOutcome {
+                text: joiner.text().to_string(),
+                cancelled: true,
+            });
+        }
+        let full = joiner.into_text();
+        if full.trim().is_empty() {
+            return Err("模型没有返回内容，请检查模型名称或稍后重试".into());
+        }
+        Ok(StreamOutcome {
+            text: full,
+            cancelled: false,
+        })
+    }
+
+    /// 非流式调用，用于测试连接
+    pub async fn chat_once(&self, req: &ChatRequest) -> Result<String, String> {
+        let url = normalize_endpoint(&req.base_url);
+        let body = req.probe_body();
+        let mut rb = self.http.post(&url).json(&body);
+        let key = req.api_key.trim();
+        if !key.is_empty() {
+            rb = rb.header("Authorization", format!("Bearer {key}"));
+        }
+        let resp = rb.send().await.map_err(|e| net_error(&e))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(friendly_error(status, &text));
+        }
+        let text = resp.text().await.map_err(|e| format!("读取响应失败：{e}"))?;
+        let v: Value = serde_json::from_str(&text).map_err(|_| "模型返回了无法解析的响应".to_string())?;
+        if let Some(err) = v.get("error") {
+            return Err(error_text(err));
+        }
+        extract_delta(&v).ok_or_else(|| "模型返回内容为空".to_string())
+    }
+}
+
+impl Default for LlmClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// 请求内容：通用 OpenAI 兼容对话，或 Qwen-MT 翻译接口
+pub enum RequestKind {
+    Chat { system: String, user: String },
+    QwenMt { text: String, source_lang: String, target_lang: String },
+}
+
+pub struct ChatRequest {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+    pub temperature: f32,
+    pub kind: RequestKind,
+}
+
+impl ChatRequest {
+    /// 请求体。Qwen-MT 只接受一条 user 消息（内容为待翻译文本），并必须携带 translation_options。
+    pub fn body(&self, stream: bool) -> Value {
+        match &self.kind {
+            RequestKind::Chat { system, user } => json!({
+                "model": self.model,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user }
+                ],
+                "temperature": self.temperature,
+                "stream": stream
+            }),
+            RequestKind::QwenMt { text, source_lang, target_lang } => json!({
+                "model": self.model,
+                "messages": [{ "role": "user", "content": text }],
+                "translation_options": { "source_lang": source_lang, "target_lang": target_lang },
+                "temperature": self.temperature,
+                "stream": stream
+            }),
+        }
+    }
+
+    /// 测试连接用的非流式请求体
+    pub fn probe_body(&self) -> Value {
+        let mut v = self.body(false);
+        if matches!(self.kind, RequestKind::Chat { .. }) {
+            v["temperature"] = json!(0.0);
+            v["max_tokens"] = json!(16);
+        }
+        v
+    }
+
+    /// 流式分片是否为累积式：qwen-mt-plus 每次返回「目前已生成的完整序列」，其余模型返回增量
+    pub fn cumulative_stream(&self) -> bool {
+        matches!(self.kind, RequestKind::QwenMt { .. }) && self.model.to_ascii_lowercase().contains("plus")
+    }
+}
+
+/// 把流式分片拼成完整文本：增量式分片直接追加；累积式分片只把新增的后缀交给调用方
+pub struct StreamJoiner {
+    full: String,
+    cumulative: bool,
+}
+
+impl StreamJoiner {
+    pub fn new(cumulative: bool) -> Self {
+        Self { full: String::new(), cumulative }
+    }
+
+    /// 追加一个分片，返回需要交给调用方的新增文本
+    pub fn push(&mut self, chunk: &str) -> String {
+        if self.cumulative && chunk.len() >= self.full.len() && chunk.starts_with(&self.full) {
+            let keep = self.full.len();
+            self.full.clear();
+            self.full.push_str(chunk);
+            self.full[keep..].to_string()
+        } else {
+            self.full.push_str(chunk);
+            chunk.to_string()
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.full
+    }
+
+    pub fn into_text(self) -> String {
+        self.full
+    }
+}
+
+pub struct StreamOutcome {
+    pub text: String,
+    pub cancelled: bool,
+}
+
+/// 把用户填写的 Base URL 规范成完整的 chat/completions 端点
+pub fn normalize_endpoint(base: &str) -> String {
+    let b = base.trim().trim_end_matches('/');
+    if b.is_empty() {
+        return "https://api.openai.com/v1/chat/completions".into();
+    }
+    if b.ends_with("/chat/completions") {
+        return b.to_string();
+    }
+    // DeepSeek 官方端点不带 /v1（见 api-docs.deepseek.com）
+    if b == "https://api.deepseek.com" || b == "http://api.deepseek.com" {
+        return format!("{b}/chat/completions");
+    }
+    if b.ends_with("/v1") || b.ends_with("/v4") || b.ends_with("/openai") {
+        return format!("{b}/chat/completions");
+    }
+    format!("{b}/v1/chat/completions")
+}
+
+/// 解析一行 SSE 数据，返回本次增量文本
+pub fn parse_sse_line(line: &str) -> Result<Option<String>, String> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with(':') {
+        return Ok(None);
+    }
+    let Some(rest) = line.strip_prefix("data:") else {
+        return Ok(None);
+    };
+    let payload = rest.trim();
+    if payload.is_empty() || payload == "[DONE]" {
+        return Ok(None);
+    }
+    let Ok(v) = serde_json::from_str::<Value>(payload) else {
+        return Ok(None);
+    };
+    if let Some(err) = v.get("error") {
+        return Err(error_text(err));
+    }
+    Ok(extract_delta(&v))
+}
+
+pub fn extract_delta(v: &Value) -> Option<String> {
+    let choice = v.get("choices")?.get(0)?;
+    for path in [("delta", "content"), ("message", "content")] {
+        if let Some(content) = choice.get(path.0).and_then(|d| d.get(path.1)) {
+            if let Some(s) = content.as_str() {
+                return Some(s.to_string());
+            }
+            if let Some(arr) = content.as_array() {
+                let joined: String = arr
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect();
+                if !joined.is_empty() {
+                    return Some(joined);
+                }
+            }
+        }
+    }
+    choice.get("text").and_then(|t| t.as_str()).map(|s| s.to_string())
+}
+
+fn error_text(err: &Value) -> String {
+    err.get("message")
+        .and_then(|m| m.as_str())
+        .map(|s| s.to_string())
+        .unwrap_or_else(|| err.to_string())
+}
+
+fn net_error(e: &reqwest::Error) -> String {
+    if e.is_timeout() {
+        "连接模型服务超时，请检查网络或 Base URL".into()
+    } else if e.is_connect() {
+        format!("无法连接到模型服务，请检查网络与 Base URL（{e}）")
+    } else {
+        format!("请求失败：{e}")
+    }
+}
+
+fn friendly_error(status: reqwest::StatusCode, body: &str) -> String {
+    let detail = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").map(error_text).or_else(|| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string())))
+        .unwrap_or_else(|| body.trim().chars().take(200).collect());
+    let base = match status.as_u16() {
+        400 => "请求被拒绝（400），可能是模型名称或参数有误",
+        401 | 403 => "API Key 无效或没有权限（401/403），请在设置中检查密钥",
+        404 => "接口或模型不存在（404），请检查 Base URL 与模型名称",
+        429 => "请求过于频繁或额度不足（429），请稍后再试",
+        500..=599 => "模型服务暂时不可用（5xx），请稍后重试",
+        _ => "模型接口返回错误",
+    };
+    if detail.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base}：{detail}")
+    }
+}
+
+pub fn build_system_prompt(mode: &str, style: &Style, source_lang: &str, target_lang: &str) -> String {
+    if mode == "polish" {
+        format!(
+            "你是一位资深的文本润色专家。当前任务采用「{name}」风格。\n\n\
+             风格要求：\n{style}\n\n\
+             输出规则：\n\
+             1. 保持原文语言不变（中文仍为中文，英文仍为英文），不要翻译成其他语言。\n\
+             2. 保持原意与事实信息不变，不增删实质内容。\n\
+             3. 只输出润色后的正文，不要输出任何解释、修改说明、前后对比或引号。\n\
+             4. 保留原文的段落划分、列表编号与格式结构。\n\
+             5. 专有名词、缩略语、代码、公式、编号与数字保持准确。",
+            name = style.name,
+            style = style.polish_prompt
+        )
+    } else {
+        let src = if source_lang == "auto" || source_lang.is_empty() {
+            "自动检测源语言".to_string()
+        } else {
+            format!("{}（{}）", prompt_name(source_lang), source_lang)
+        };
+        let tgt = if target_lang == "auto" || target_lang.is_empty() {
+            auto_target_rule().0
+        } else {
+            format!("{}（{}）", prompt_name(target_lang), target_lang)
+        };
+        format!(
+            "你是一位精通多学科的专业翻译引擎。当前任务采用「{name}」风格。\n\n\
+             风格要求：\n{style}\n\n\
+             翻译方向：{src} → {tgt}。\n\n\
+             输出规则：\n\
+             1. 只输出译文正文，不要输出任何解释、前言、结语、Markdown 代码块或引号。\n\
+             2. 严格保留原文的段落划分、列表编号、缩进与换行结构，不增删内容。\n\
+             3. 专有名词、缩略语、代码、公式、文件名、URL 与数字保持准确，必要时保留原文。\n\
+             4. 译文自然地道，符合目标语言的母语表达习惯。",
+            name = style.name,
+            style = style.translate_prompt,
+            src = src,
+            tgt = tgt
+        )
+    }
+}
+
+pub fn build_user_prompt(mode: &str, text: &str) -> String {
+    let action = if mode == "polish" { "请润色以下文本" } else { "请翻译以下文本" };
+    format!("{action}：\n\n<text>\n{text}\n</text>")
+}
+
+fn is_cjk(c: char) -> bool {
+    let u = c as u32;
+    (0x4E00..=0x9FFF).contains(&u) || (0x3400..=0x4DBF).contains(&u) || (0x3040..=0x30FF).contains(&u) || (0xAC00..=0xD7AF).contains(&u)
+}
+
+/// 输入是否为单个词语或短语：没有句子标点、长度很短。
+/// 拉丁文字最多两个词（如 "New York"），中日韩文字最多六个字。
+pub fn is_single_word(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 20 {
+        return false;
+    }
+    if t.chars().any(|c| {
+        matches!(c, '\n' | '\r' | '。' | '！' | '？' | '；' | '，' | '、' | '.' | '!' | '?' | ';' | ',' | '：' | ':')
+    }) {
+        return false;
+    }
+    if t.split_whitespace().count() > 2 {
+        return false;
+    }
+    let cjk = t.chars().filter(|c| is_cjk(*c)).count();
+    if cjk > 0 {
+        return cjk <= 6;
+    }
+    t.chars().any(|c| c.is_alphabetic())
+}
+
+/// 单个词语的词典式释义提示词：第一行首选译名，随后按词性分组列出多种含义，最后例句
+pub fn build_word_system_prompt(style: &Style, source_lang: &str, target_lang: &str) -> String {
+    let src = if source_lang == "auto" || source_lang.is_empty() {
+        "自动检测源语言".to_string()
+    } else {
+        format!("{}（{}）", prompt_name(source_lang), source_lang)
+    };
+    let tgt = if target_lang == "auto" || target_lang.is_empty() {
+        auto_target_rule().0
+    } else {
+        format!("{}（{}）", prompt_name(target_lang), target_lang)
+    };
+    format!(
+        "你是一位专业词典编纂者。用户输入的是单个词语或短语，请给出词典式的详细释义，而不是只给一个译名。\n\n\
+         翻译方向：{src} → {tgt}。\n\
+         风格：{name}。若该词语在「{name}」所指的领域有专门含义，请优先列出并注明领域。\n\n\
+         输出规则：\n\
+         1. 第一行只给出最常用、最贴切的一个译名，不加引号、标签或句末标点。\n\
+         2. 空一行后，只按词性分组：该词有哪几种词性就写几行，每行一种词性，以「词性：」开头（用目标语言的词性名称，如「名词：」「形容词：」「动词：」，英文则用 noun、verb、adjective 等），然后在该词性下用分号分隔列出多种含义，每种含义前加序号，如「名词：① 银行；② 河岸；③ 堤岸」。\n\
+         3. 不要为单词没有的词性编造分组，也不要把不同词性混在同一行；每个词性一般给出 2–4 种含义，按常用程度排序。\n\
+         4. 最后给出一到两个简短例句，格式为「例：原文 → 译文」。\n\
+         5. 释义与例句的译文使用目标语言，原文保持不变。\n\
+         6. 专有名词、缩写、代码、公式与数字保持准确。\n\
+         7. 只输出上述内容，不要输出前言、结语或 Markdown 标记。",
+        src = src,
+        tgt = tgt,
+        name = style.name
+    )
+}
+
+pub fn build_word_user_prompt(text: &str) -> String {
+    format!("请给出以下词语的详细释义：\n\n<text>\n{text}\n</text>")
+}
+
+/// 构造 Qwen-MT 的请求内容：返回 (源语言, 目标语言, 用户消息内容)。
+/// - 源语言 / 目标语言使用文档要求的英文全称，「自动」时交给模型识别或按系统语言规则决定；
+/// - 消息只能有一条 user 消息，内容为待翻译文本；非「通用」风格的要求作为自定义提示词放在原文之前。
+pub fn build_qwen_mt(text: &str, style: &Style, source_lang: &str, target_lang: &str) -> (String, String, String) {
+    let content = if style.id != "general" && !style.translate_prompt.trim().is_empty() {
+        format!("请遵循以下翻译要求：\n{}\n\n{text}", style.translate_prompt.trim())
+    } else {
+        text.to_string()
+    };
+    (
+        qwen_mt_source(source_lang).to_string(),
+        qwen_mt_target(text, target_lang).to_string(),
+        content,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_normalization() {
+        // DeepSeek 官方端点不带 /v1；手填的 /v1 形式仍然兼容
+        assert_eq!(normalize_endpoint("https://api.deepseek.com"), "https://api.deepseek.com/chat/completions");
+        assert_eq!(normalize_endpoint("https://api.deepseek.com/v1/"), "https://api.deepseek.com/v1/chat/completions");
+        assert_eq!(normalize_endpoint("https://api.openai.com"), "https://api.openai.com/v1/chat/completions");
+        assert_eq!(normalize_endpoint("http://127.0.0.1:11434/v1"), "http://127.0.0.1:11434/v1/chat/completions");
+        assert_eq!(
+            normalize_endpoint("https://open.bigmodel.cn/api/paas/v4"),
+            "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        );
+        assert_eq!(normalize_endpoint("https://x.dev/v1/chat/completions"), "https://x.dev/v1/chat/completions");
+    }
+
+    #[test]
+    fn sse_parsing() {
+        assert_eq!(
+            parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}]}").unwrap(),
+            Some("你好".to_string())
+        );
+        assert_eq!(parse_sse_line("data: [DONE]").unwrap(), None);
+        assert_eq!(parse_sse_line(": keep-alive").unwrap(), None);
+        assert_eq!(parse_sse_line("event: message").unwrap(), None);
+        assert!(parse_sse_line("data: {\"error\":{\"message\":\"boom\"}}").is_err());
+    }
+
+    #[test]
+    fn non_stream_body_extraction() {
+        let v: Value = serde_json::from_str("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}").unwrap();
+        assert_eq!(extract_delta(&v), Some("OK".to_string()));
+    }
+
+    #[test]
+    fn prompts_carry_style_and_languages() {
+        let style = crate::styles::resolve(&[], "3gpp");
+        let sys = build_system_prompt("translate", &style, "auto", "zh");
+        assert!(sys.contains("3GPP"));
+        assert!(sys.contains("shall"));
+        assert!(sys.contains("简体中文"));
+        let polish = build_system_prompt("polish", &style, "auto", "zh");
+        assert!(polish.contains("保持原文语言不变"));
+        let user = build_user_prompt("polish", "hello");
+        assert!(user.contains("请润色以下文本"));
+        assert!(user.contains("hello"));
+    }
+
+    #[test]
+    fn qwen_mt_request_matches_documented_input() {
+        let style = crate::styles::resolve(&[], "general");
+        let (source, target, content) = build_qwen_mt("我看到这个视频后没有笑", &style, "auto", "en");
+        assert_eq!(source, "auto");
+        assert_eq!(target, "English");
+        assert_eq!(content, "我看到这个视频后没有笑");
+
+        let req = ChatRequest {
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            api_key: "sk-test".into(),
+            model: "qwen-mt-flash".into(),
+            temperature: 0.3,
+            kind: RequestKind::QwenMt { text: content, source_lang: source, target_lang: target },
+        };
+        let body = req.body(true);
+        // 只有一条 user 消息，没有 system 消息
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"], "我看到这个视频后没有笑");
+        assert!(body.get("translation_options").is_some());
+        assert_eq!(body["translation_options"]["source_lang"], "auto");
+        assert_eq!(body["translation_options"]["target_lang"], "English");
+        assert_eq!(body["stream"], true);
+        assert!(!req.cumulative_stream());
+        // 测试连接也不带 max_tokens 等对话接口参数
+        let probe = req.probe_body();
+        assert_eq!(probe["stream"], false);
+        assert!(probe.get("max_tokens").is_none());
+    }
+
+    #[test]
+    fn qwen_mt_plus_streams_cumulatively() {
+        let req = ChatRequest {
+            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            api_key: String::new(),
+            model: "qwen-mt-plus".into(),
+            temperature: 0.3,
+            kind: RequestKind::QwenMt { text: "你好".into(), source_lang: "auto".into(), target_lang: "English".into() },
+        };
+        assert!(req.cumulative_stream());
+        // 文档示例：I / I didn / I didn't laugh … 每次返回已生成的完整序列
+        let mut joiner = StreamJoiner::new(true);
+        assert_eq!(joiner.push("I"), "I");
+        assert_eq!(joiner.push("I didn"), " didn");
+        assert_eq!(joiner.push("I didn't laugh"), "'t laugh");
+        assert_eq!(joiner.text(), "I didn't laugh");
+
+        // 增量式模型：分片直接追加
+        let mut inc = StreamJoiner::new(false);
+        assert_eq!(inc.push("I"), "I");
+        assert_eq!(inc.push(" didn"), " didn");
+        assert_eq!(inc.into_text(), "I didn");
+    }
+
+    #[test]
+    fn qwen_mt_style_goes_into_the_user_message() {
+        let style = crate::styles::resolve(&[], "3gpp");
+        let (_, target, content) = build_qwen_mt("The UE shall support", &style, "en", "zh");
+        assert!(content.starts_with("请遵循以下翻译要求："));
+        assert!(content.contains("3GPP"));
+        assert!(content.ends_with("The UE shall support"));
+        assert_eq!(target, "Chinese");
+    }
+
+    #[test]
+    fn single_word_detection() {
+        assert!(is_single_word("bank"));
+        assert!(is_single_word("  run  "));
+        assert!(is_single_word("New York"));
+        assert!(is_single_word("PDU session"));
+        assert!(is_single_word("意思"));
+        assert!(is_single_word("量子纠缠"));
+        assert!(!is_single_word("How are you"));
+        assert!(!is_single_word("今天天气很好，我们去公园吧。"));
+        assert!(!is_single_word("This is a sentence."));
+        assert!(!is_single_word(""));
+        assert!(!is_single_word("12345"));
+        assert!(!is_single_word("The UE shall support the PDU session establishment procedure."));
+    }
+
+    #[test]
+    fn word_prompt_asks_for_multiple_senses() {
+        let style = crate::styles::resolve(&[], "general");
+        let sys = build_word_system_prompt(&style, "auto", "zh");
+        assert!(sys.contains("词典"));
+        assert!(sys.contains("多种含义"));
+        assert!(sys.contains("只按词性分组"));
+        assert!(sys.contains("不要把不同词性混在同一行"));
+        assert!(sys.contains("例：原文 → 译文"));
+        assert!(sys.contains("简体中文（zh）"));
+        let user = build_word_user_prompt("bank");
+        assert!(user.contains("详细释义"));
+        assert!(user.contains("bank"));
+    }
+
+    #[test]
+    fn target_auto_follows_source_language() {
+        let style = crate::styles::resolve(&[], "general");
+        let sys = build_system_prompt("translate", &style, "auto", "auto");
+        let rule = auto_target_rule().0;
+        assert!(sys.contains(&rule));
+        assert!(!sys.contains("简体中文（zh）"));
+        let fixed = build_system_prompt("translate", &style, "auto", "ja");
+        assert!(fixed.contains("日语（ja）"));
+        assert!(!fixed.contains("若原文是中文"));
+    }
+}

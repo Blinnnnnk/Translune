@@ -1,0 +1,11 @@
+target/
+node_modules/
+*.tmp
+
+# 构建产物与发布包
+/Translune.exe
+/Translune_*_x64-setup.exe
+/Translune-*-portable/
+/Translune-*-portable-*.zip
+/Translune-*-source.zip
+/src-tauri/gen/
