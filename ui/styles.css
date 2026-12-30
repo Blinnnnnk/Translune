@@ -445,6 +445,22 @@ kbd {
 .statusbar .hints span { display: inline-flex; align-items: center; gap: 4px; }
 .statusbar kbd { padding: 2px 4px; font-size: 10px; }
 .model-info { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 40%; }
+.model-picker { display: flex; align-items: center; min-width: 0; max-width: 46%; }
+.model-select {
+  appearance: none; -webkit-appearance: none;
+  max-width: 100%;
+  background: transparent var(--chevron) no-repeat right 4px center;
+  border: 1px solid transparent; border-radius: 7px;
+  color: var(--text-2); font: inherit; font-size: 12px;
+  text-align: right;
+  padding: 3px 20px 3px 8px;
+  cursor: pointer; outline: none;
+  text-overflow: ellipsis;
+  transition: border-color .15s, background-color .15s, color .15s;
+}
+.model-select:hover:not(:disabled) { border-color: var(--border); background-color: var(--panel-2); color: var(--text); }
+.model-select:focus { border-color: var(--accent); }
+.model-select:disabled { cursor: default; color: var(--text-3); }
 
 /* ---------- 历史抽屉 ---------- */
 .drawer {
@@ -515,6 +531,11 @@ kbd {
   animation: pop .22s var(--ease);
 }
 .modal.modal-sm { width: min(560px, calc(100vw - 48px)); }
+/* 设置弹窗固定尺寸：切换「模型 API / 通用 / 风格管理 / 快捷键 / 关于」时大小不再跳动，内容超出时在内部滚动 */
+#settings-modal .modal {
+  height: min(660px, calc(100vh - 48px));
+  max-height: none;
+}
 @keyframes pop { from { transform: translateY(8px) scale(.985); opacity: 0; } }
 .modal-head {
   flex: none;
@@ -531,6 +552,7 @@ kbd {
   border-top: 1px solid var(--border);
 }
 .modal-foot .muted { margin-right: auto; }
+.ghost-btn.is-armed { color: var(--danger); border-color: var(--danger); }
 
 .tabs { display: flex; gap: 4px; margin-bottom: 18px; border-bottom: 1px solid var(--border); }
 .tab {
@@ -599,6 +621,8 @@ kbd {
 .row:has(.switch) { cursor: pointer; margin: 0 -10px; padding: 11px 10px; border-radius: 10px; transition: background .15s; }
 .row:has(.switch):hover { background: var(--panel-2); }
 .row b { font-size: 13.5px; font-weight: 600; }
+/* 左侧文字可收缩：开关始终在同一行右侧，并相对整行上下居中 */
+.row .row-text { flex: 1; min-width: 0; }
 .row .hint { margin-top: 3px; }
 
 .switch {
@@ -861,3 +885,62 @@ body.is-resizing, body.is-resizing * { cursor: row-resize !important; user-selec
 .word-pos-body { min-width: 0; }
 .word-line { line-height: 1.75; }
 .word-ex { line-height: 1.75; color: var(--text-2); }
+
+/* ================= 风格管理：排序与操作 ================= */
+.styles-head { flex-wrap: wrap; row-gap: 8px; }
+.styles-head-actions { display: flex; gap: 6px; flex: none; }
+.styles-head-actions .ghost-btn { border: 1px solid var(--border); height: 30px; }
+.style-row { gap: 10px; }
+.style-row { cursor: grab; user-select: none; -webkit-user-select: none; transition: border-color .15s, background .15s, opacity .15s; }
+.style-row:hover { border-color: var(--border-strong); }
+.s-drag { flex: none; width: 18px; height: 22px; display: grid; place-items: center; color: var(--text-3); cursor: grab; }
+.s-drag svg { width: 15px; height: 15px; stroke-width: 2.4; }
+.style-row:hover .s-drag { color: var(--text-2); }
+.style-row.is-dragging { opacity: .32; border-style: dashed; }
+.style-row.s-ghost {
+  position: fixed; z-index: 9999; margin: 0;
+  pointer-events: none; cursor: grabbing;
+  background: var(--panel-2); border-color: var(--accent);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .28);
+}
+body.is-sorting, body.is-sorting * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+.s-actions { display: flex; gap: 4px; flex: none; }
+.style-row .s-act { height: 28px; padding: 0 9px; font-size: 12.5px; }
+.style-row .s-act:hover { background: var(--panel-3); }
+.style-row .s-act.del { color: var(--danger); }
+
+/* ================= 已保存的模型 ================= */
+.model-detail-actions { display: flex; align-items: center; gap: 8px; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.models-list { display: grid; gap: 6px; }
+.model-row {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border); border-radius: 10px;
+  background: var(--panel-2);
+}
+.model-row.is-active { border-color: var(--accent); background: var(--accent-soft); }
+.model-row .m-main { flex: 1; min-width: 0; }
+.model-row .m-name { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.model-row .m-desc { color: var(--text-3); font-size: 11.5px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ================= 快捷键设置 ================= */
+.shortcuts-list { display: grid; gap: 8px; }
+.shortcut-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--border); border-radius: 11px;
+  background: var(--panel-2);
+}
+.shortcut-info { min-width: 0; }
+.shortcut-label { font-weight: 600; font-size: 13.5px; }
+.shortcut-desc { margin-top: 2px; color: var(--text-3); font-size: 12px; }
+.shortcut-btn {
+  flex: none; min-width: 132px; height: 32px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel-3); color: var(--text);
+  font: inherit; font-size: 12.5px; font-weight: 600;
+  cursor: pointer; white-space: nowrap;
+  transition: border-color .15s, background .15s, color .15s;
+}
+.shortcut-btn:hover { border-color: var(--border-strong); background: var(--accent-soft); }
+.shortcut-btn.is-capturing { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }

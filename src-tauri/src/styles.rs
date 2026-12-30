@@ -114,16 +114,17 @@ pub fn builtin_styles() -> Vec<Style> {
     ]
 }
 
-pub fn resolve(custom: &[Style], id: &str) -> Style {
+/// 从生效的风格列表中取出指定风格；找不到时回退到列表首个风格或内置「通用」。
+/// 留空的提示词回退到内置「通用」风格的提示词。
+pub fn resolve(styles: &[Style], id: &str) -> Style {
     let builtins = builtin_styles();
     let general = builtins[0].clone();
-    let mut style = custom
+    let mut style = styles
         .iter()
         .find(|s| s.id == id)
         .cloned()
         .or_else(|| builtins.iter().find(|s| s.id == id).cloned())
-        .unwrap_or_else(|| general.clone());
-    // 自定义风格留空的提示词回退到「通用」风格
+        .unwrap_or_else(|| styles.first().cloned().unwrap_or_else(|| general.clone()));
     if style.translate_prompt.trim().is_empty() {
         style.translate_prompt = general.translate_prompt.clone();
     }

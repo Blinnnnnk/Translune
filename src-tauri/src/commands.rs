@@ -15,12 +15,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[serde(rename_all = "camelCase")]
 pub struct Bootstrap {
     pub config: Config,
+    /// 默认的内置风格，供「恢复默认风格」使用
     pub builtin_styles: Vec<Style>,
     pub langs: Vec<Lang>,
     pub history: Vec<HistoryItem>,
     pub version: &'static str,
     /// 目标语言为「自动」时的界面标签，例如「自动：非中文→中文 / 中文→英文」
     pub auto_rule: String,
+    /// 默认快捷键，供「恢复默认」使用
+    pub default_shortcuts: config::ShortcutConfig,
 }
 
 #[derive(Deserialize)]
@@ -114,18 +117,32 @@ pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
         history: state.history.lock().unwrap().clone(),
         version: env!("CARGO_PKG_VERSION"),
         auto_rule: langs::auto_target_rule().1,
+        default_shortcuts: config::ShortcutConfig::default(),
     }
 }
 
+/// 出厂默认配置（模型 API 同样为默认值），供「恢复默认设置」使用；
+/// 调用方自行决定保留哪些部分（例如保留模型 API）。
 #[tauri::command]
-pub fn save_config(app: AppHandle, state: State<'_, AppState>, config: Config) -> Result<(), String> {
+pub fn default_config() -> Config {
+    let mut cfg = Config::default();
+    config::normalize(&mut cfg);
+    cfg
+}
+
+#[tauri::command]
+pub fn save_config(app: AppHandle, state: State<'_, AppState>, mut config: Config) -> Result<(), String> {
+    config::normalize(&mut config);
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_always_on_top(config.general.always_on_top);
     }
     autostart::apply(config.general.auto_start, config.general.start_hidden)?;
     config::save(&config)?;
     *state.config.lock().unwrap() = config.clone();
-    // 让另一个窗口（主界面 / 小窗）同步最新的风格、语言与外观设置
+    // 快捷键立即生效（全局唤醒 / 显示主窗口）
+    crate::hotkey::apply(&config.shortcuts);
+    crate::context_menu::set_enabled(config.general.context_menu);
+    // 让另一个窗口（主界面 / 小窗）同步最新的风格、快捷键、语言与外观设置
     let _ = app.emit("config-changed", config);
     Ok(())
 }
@@ -133,6 +150,66 @@ pub fn save_config(app: AppHandle, state: State<'_, AppState>, config: Config) -
 fn cancel_running(state: &AppState) {
     if let Some(prev) = state.cancel.lock().unwrap().take() {
         prev.store(true, Ordering::SeqCst);
+    }
+}
+
+#[derive(Serialize, Clone)]
+struct ModelSwitchedEvent {
+    from: String,
+    to: String,
+}
+
+/// 按给定的 API 配置构造请求；返回（请求, 是否为词语释义模式）
+fn build_request(
+    api: &ApiConfig,
+    word_detail: bool,
+    payload: &TaskPayload,
+    style: &Style,
+    text: &str,
+) -> Result<(ChatRequest, bool), String> {
+    // 单个词语或短语：翻译模式下给出词典式释义（Qwen MT 接口格式固定，不适用）
+    let word_mode = word_detail
+        && payload.mode == "translate"
+        && api.format != "qwen-mt"
+        && llm::is_single_word(text);
+    let kind = if api.format == "qwen-mt" {
+        if payload.mode == "polish" {
+            return Err("Qwen MT 是翻译专用模型，不支持润色；请切换到「翻译」或改用其他模型".into());
+        }
+        let (source_lang, target_lang, content) =
+            llm::build_qwen_mt(text, style, &payload.source_lang, &payload.target_lang);
+        llm::RequestKind::QwenMt { text: content, source_lang, target_lang }
+    } else {
+        llm::RequestKind::Chat {
+            system: if word_mode {
+                llm::build_word_system_prompt(style, &payload.source_lang, &payload.target_lang, text)
+            } else {
+                llm::build_system_prompt(&payload.mode, style, &payload.source_lang, &payload.target_lang)
+            },
+            user: if word_mode {
+                llm::build_word_user_prompt(text)
+            } else {
+                llm::build_user_prompt(&payload.mode, text)
+            },
+        }
+    };
+    Ok((
+        ChatRequest {
+            base_url: api.base_url.clone(),
+            api_key: api.api_key.clone(),
+            model: api.model.clone(),
+            temperature: api.temperature,
+            kind,
+        },
+        word_mode,
+    ))
+}
+
+fn model_display_name(api: &ApiConfig) -> String {
+    if api.model.trim().is_empty() {
+        "当前模型".into()
+    } else {
+        api.model.clone()
     }
 }
 
@@ -150,40 +227,27 @@ pub fn start_task(app: AppHandle, state: State<'_, AppState>, payload: TaskPaylo
         return Err("尚未配置模型名称，请先在设置中填写模型".into());
     }
 
-    let style = styles::resolve(&cfg.custom_styles, &payload.style_id);
-    // 单个词语或短语：翻译模式下给出词典式释义（Qwen MT 接口格式固定，不适用）
-    let word_mode = cfg.general.word_detail
-        && payload.mode == "translate"
-        && cfg.api.format != "qwen-mt"
-        && llm::is_single_word(&text);
-    let kind = if cfg.api.format == "qwen-mt" {
-        if payload.mode == "polish" {
-            return Err("Qwen MT 是翻译专用模型，不支持润色；请切换到「翻译」或改用其他模型".into());
+    let style = styles::resolve(&cfg.styles, &payload.style_id);
+
+    // 候选模型：当前模型排第一；开启「自动切换模型」时，其余已保存的模型依次作为后备
+    let mut candidates: Vec<(String, String, ApiConfig)> = vec![(
+        cfg.active_model.clone(),
+        model_display_name(&cfg.api),
+        cfg.api.clone(),
+    )];
+    if cfg.general.auto_switch_model {
+        for m in &cfg.models {
+            if m.id == cfg.active_model {
+                continue;
+            }
+            if m.api.base_url.trim().is_empty() || m.api.model.trim().is_empty() {
+                continue;
+            }
+            let name = if m.name.trim().is_empty() { m.api.model.clone() } else { m.name.clone() };
+            candidates.push((m.id.clone(), name, m.api.clone()));
         }
-        let (source_lang, target_lang, content) =
-            llm::build_qwen_mt(&text, &style, &payload.source_lang, &payload.target_lang);
-        llm::RequestKind::QwenMt { text: content, source_lang, target_lang }
-    } else {
-        llm::RequestKind::Chat {
-            system: if word_mode {
-                llm::build_word_system_prompt(&style, &payload.source_lang, &payload.target_lang, &text)
-            } else {
-                llm::build_system_prompt(&payload.mode, &style, &payload.source_lang, &payload.target_lang)
-            },
-            user: if word_mode {
-                llm::build_word_user_prompt(&text)
-            } else {
-                llm::build_user_prompt(&payload.mode, &text)
-            },
-        }
-    };
-    let req = ChatRequest {
-        base_url: cfg.api.base_url.clone(),
-        api_key: cfg.api.api_key.clone(),
-        model: cfg.api.model.clone(),
-        temperature: cfg.api.temperature,
-        kind,
-    };
+    }
+    let word_detail = cfg.general.word_detail;
 
     cancel_running(&state);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -198,20 +262,86 @@ pub fn start_task(app: AppHandle, state: State<'_, AppState>, payload: TaskPaylo
 
     tauri::async_runtime::spawn(async move {
         let started = Instant::now();
-        let _ = app2.emit("llm-meta", MetaEvent { id: id2.clone(), word_mode });
-        let result = http
-            .stream_chat(&req, cancel.clone(), |delta| {
-                let _ = app2.emit(
-                    "llm-chunk",
-                    ChunkEvent {
-                        id: id2.clone(),
-                        delta: delta.to_string(),
-                    },
-                );
-            })
-            .await;
+        let mut outcome: Result<llm::StreamOutcome, String> = Err("没有可用的模型".into());
+        let mut used = 0usize;
+        let mut switched_from: Option<String> = None;
 
-        match result {
+        for (i, (_mid, mname, api)) in candidates.iter().enumerate() {
+            let (req, word_mode) = match build_request(api, word_detail, &meta, &style, &text) {
+                Ok(v) => v,
+                Err(e) => {
+                    // 这个模型不支持当前任务（例如 Qwen MT 不能润色）：换下一个
+                    if i + 1 < candidates.len() {
+                        if switched_from.is_none() {
+                            switched_from = Some(mname.clone());
+                        }
+                        continue;
+                    }
+                    outcome = Err(e);
+                    break;
+                }
+            };
+            let _ = app2.emit("llm-meta", MetaEvent { id: id2.clone(), word_mode });
+            let emitted = Arc::new(AtomicBool::new(false));
+            let app3 = app2.clone();
+            let id3 = id2.clone();
+            let emitted2 = emitted.clone();
+            let result = http
+                .stream_chat(&req, cancel.clone(), move |delta| {
+                    emitted2.store(true, Ordering::SeqCst);
+                    let _ = app3.emit(
+                        "llm-chunk",
+                        ChunkEvent {
+                            id: id3.clone(),
+                            delta: delta.to_string(),
+                        },
+                    );
+                })
+                .await;
+            match result {
+                Ok(ok) => {
+                    outcome = Ok(ok);
+                    used = i;
+                    break;
+                }
+                Err(message) => {
+                    // 只有在还没输出任何内容时才切换，避免两次输出被拼在一起
+                    let can_switch = i + 1 < candidates.len()
+                        && !emitted.load(Ordering::SeqCst)
+                        && llm::is_model_unavailable(&message);
+                    if !can_switch {
+                        outcome = Err(message);
+                        break;
+                    }
+                    if switched_from.is_none() {
+                        switched_from = Some(mname.clone());
+                    }
+                }
+            }
+        }
+
+        // 自动切换成功：把新模型设为当前并落盘，通知界面
+        if used > 0 {
+            let (mid, mname, api) = &candidates[used];
+            let state = app2.state::<AppState>();
+            let snapshot = {
+                let mut c = state.config.lock().unwrap();
+                c.api = api.clone();
+                c.active_model = mid.clone();
+                let _ = config::save(&c);
+                c.clone()
+            };
+            let _ = app2.emit("config-changed", snapshot);
+            let _ = app2.emit(
+                "model-switched",
+                ModelSwitchedEvent {
+                    from: switched_from.clone().unwrap_or_default(),
+                    to: mname.clone(),
+                },
+            );
+        }
+
+        match outcome {
             Ok(outcome) => {
                 if !outcome.cancelled && !outcome.text.trim().is_empty() {
                     let state = app2.state::<AppState>();

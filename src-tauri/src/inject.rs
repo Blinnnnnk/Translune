@@ -3,7 +3,9 @@ use windows::Win32::Foundation::{BOOL, HWND, POINT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CONTROL, VK_V,
+    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_C,
+    VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
@@ -81,6 +83,57 @@ unsafe fn send_combo(modifier: VIRTUAL_KEY, key: VIRTUAL_KEY) {
 
 pub fn send_ctrl_v() {
     unsafe { send_combo(VK_CONTROL, VK_V) }
+}
+
+/// 模拟 Ctrl+C（由全局快捷键唤醒时复制选中的文字）。注入期间暂停全局快捷键判定。
+pub fn send_ctrl_c() {
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+    crate::hotkey::SUPPRESS.store(true, Ordering::SeqCst);
+    unsafe { send_combo(VK_CONTROL, VK_C) }
+    std::thread::sleep(Duration::from_millis(80));
+    crate::hotkey::SUPPRESS.store(false, Ordering::SeqCst);
+}
+
+/// 复制选中文字前必须先松开的修饰键（左右键分别处理）
+const MODIFIER_KEYS: [VIRTUAL_KEY; 11] = [
+    VK_CONTROL,
+    VK_LCONTROL,
+    VK_RCONTROL,
+    VK_MENU,
+    VK_LMENU,
+    VK_RMENU,
+    VK_SHIFT,
+    VK_LSHIFT,
+    VK_RSHIFT,
+    VK_LWIN,
+    VK_RWIN,
+];
+
+/// 是否还有修饰键被物理按住
+pub fn modifiers_held() -> bool {
+    MODIFIER_KEYS.iter().any(|vk| unsafe { GetAsyncKeyState(vk.0 as i32) < 0 })
+}
+
+/// 强制松开仍被按住的修饰键。
+/// 唤醒快捷键改成 Ctrl+Alt+T、Ctrl+Shift+D 之类时，用户此刻还按着修饰键，
+/// 直接注入 Ctrl+C 会变成 Ctrl+Alt+C / Ctrl+Shift+C，复制不到选中的文字。
+pub fn release_modifiers() {
+    let inputs: Vec<INPUT> = MODIFIER_KEYS.iter().map(|vk| unsafe { key_input(*vk, true) }).collect();
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32); }
+}
+
+/// 复制当前选中的文字：先等用户松开修饰键，再强制松开，最后模拟 Ctrl+C。
+pub fn copy_selection() {
+    for _ in 0..30 {
+        if !modifiers_held() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    release_modifiers();
+    std::thread::sleep(std::time::Duration::from_millis(25));
+    send_ctrl_c();
 }
 
 pub fn read_clipboard_text() -> String {

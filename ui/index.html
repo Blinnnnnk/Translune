@@ -131,7 +131,9 @@
         <span><kbd>Ctrl</kbd><kbd>Tab</kbd> 切换翻译 / 润色</span>
         <span><kbd>Esc</kbd> 隐藏</span>
       </div>
-      <div class="model-info" id="model-info"></div>
+      <div class="model-picker">
+        <select id="model-select" class="model-select" title="选择模型"></select>
+      </div>
     </footer>
   </div>
 
@@ -163,10 +165,38 @@
           <button class="tab is-active" data-tab="api">模型 API</button>
           <button class="tab" data-tab="general">通用</button>
           <button class="tab" data-tab="styles">风格管理</button>
+          <button class="tab" data-tab="shortcuts">快捷键</button>
           <button class="tab" data-tab="about">关于</button>
         </nav>
 
         <div class="tab-panel is-active" data-panel="api">
+          <div class="row">
+            <div><b>自动切换模型</b><p class="hint">当前模型不可用或额度用完时，自动换用其他已保存的模型并重试</p></div>
+            <button class="switch" id="cfg-autoswitch" role="switch" aria-label="自动切换模型" aria-checked="true"></button>
+          </div>
+          <!-- 已保存模型：列表视图 -->
+          <div id="models-list-view" hidden>
+            <div class="styles-head">
+              <p class="hint">这里是你保存的模型，可以添加、编辑或删除；正在使用哪个模型在主界面右下角切换。</p>
+              <div class="styles-head-actions">
+                <button class="ghost-btn" id="models-add" type="button">＋ 添加模型</button>
+              </div>
+            </div>
+            <div class="models-list" id="models-list"></div>
+          </div>
+
+          <!-- 模型详情：还没有保存任何模型时直接显示；也可以从列表进入添加 / 编辑 -->
+          <div id="model-detail">
+            <div class="styles-head">
+              <p class="hint" id="model-detail-title">配置模型</p>
+              <div class="styles-head-actions">
+                <button class="ghost-btn" id="model-detail-cancel" type="button" hidden>返回列表</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="cfg-model-name">备注名</label>
+              <input id="cfg-model-name" class="input" type="text" maxlength="24" placeholder="例如：DeepSeek 日常；留空则用「服务商 · 模型」" spellcheck="false" />
+            </div>
           <div class="field">
             <label for="cfg-provider">服务商预设</label>
             <select id="cfg-provider" class="select"></select>
@@ -208,6 +238,12 @@
           <div class="test-row">
             <button class="ghost-btn" id="cfg-test" type="button">测试连接</button>
             <span class="test-result" id="cfg-test-result"></span>
+          </div>
+          <div class="model-detail-actions">
+            <button class="danger-btn" id="model-detail-delete" type="button" hidden>删除这个模型</button>
+            <span class="spacer"></span>
+            <button class="primary-btn" id="model-detail-save" type="button">保存模型</button>
+          </div>
           </div>
         </div>
 
@@ -254,14 +290,32 @@
             <div><b>启动后仅驻留托盘</b><p class="hint">开机启动时不弹出主窗口</p></div>
             <button class="switch" id="cfg-starthidden" role="switch" aria-label="启动后仅驻留托盘" aria-checked="false"></button>
           </div>
+          <div class="row">
+            <div class="row-text"><b>Ctrl + 右键菜单</b><p class="hint">在任意软件中按住 Ctrl 点右键，弹出「Translune 翻译 / Translune 润色」，点击后唤起小窗处理选中的文字</p></div>
+            <button class="switch" id="cfg-contextmenu" role="switch" aria-label="Ctrl + 右键菜单" aria-checked="true"></button>
+          </div>
         </div>
 
         <div class="tab-panel" data-panel="styles">
           <div class="styles-head">
-            <p class="hint">内置风格不可删除；自定义风格会追加到风格栏，可随时编辑。</p>
-            <button class="ghost-btn" id="styles-new" type="button">＋ 新建风格</button>
+            <p class="hint">所有风格（包括内置风格）都可以编辑、删除；按住任意一行直接拖动即可调整顺序，至少保留一个风格。风格栏按这里的顺序显示。</p>
+            <div class="styles-head-actions">
+              <button class="ghost-btn" id="styles-reset" type="button">恢复默认</button>
+              <button class="ghost-btn" id="styles-new" type="button">＋ 新建风格</button>
+            </div>
           </div>
           <div class="styles-list" id="styles-list"></div>
+        </div>
+
+        <div class="tab-panel" data-panel="shortcuts">
+          <div class="styles-head">
+            <p class="hint">点击右侧的快捷键可以重新录制：按下新的组合键即可，Esc 取消。全局快捷键（唤醒、显示主窗口）需要包含 Ctrl / Alt / Shift；唤醒还支持“连按两次”——按住修饰键把同一个按键连按两次即可录入（例如 Ctrl+Q+Q 录成“连按两次 Ctrl+Q”），请避开 Windows 与常用软件已占用的组合键。修改后点击「保存设置」生效。</p>
+            <div class="styles-head-actions">
+              <button class="ghost-btn" id="shortcuts-reset" type="button">恢复默认</button>
+            </div>
+          </div>
+          <div class="shortcuts-list" id="shortcuts-list"></div>
+          <p class="hint" id="shortcuts-capture-hint"></p>
         </div>
 
         <div class="tab-panel" data-panel="about">
@@ -273,19 +327,12 @@
               <p class="hint">作者：Blinnnnnk</p>
             </div>
           </div>
-          <div class="shortcuts">
-            <div><kbd>Ctrl</kbd><kbd>C</kbd><kbd>C</kbd><span>在任意软件中唤醒并翻译选中文字</span></div>
-            <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>D</kbd><span>显示 / 聚焦主窗口</span></div>
-            <div><kbd>Ctrl</kbd><kbd>Enter</kbd><span>把结果替换回原软件中的选中文字</span></div>
-            <div><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>Enter</kbd><span>立即重新生成</span></div>
-            <div><kbd>Ctrl</kbd><kbd>Tab</kbd><span>切换翻译 / 润色</span></div>
-            <div><kbd>Ctrl</kbd><kbd>H</kbd><span>历史记录</span></div>
-            <div><kbd>Esc</kbd><span>隐藏窗口</span></div>
-          </div>
+          <div class="shortcuts" id="about-shortcuts"></div>
           <p class="hint">关闭窗口不会退出程序，图标常驻系统托盘；右键托盘图标可显示窗口、打开设置或退出。</p>
         </div>
       </div>
       <div class="modal-foot">
+        <button class="ghost-btn" id="settings-reset" type="button" title="把通用设置、快捷键与风格恢复为默认值，模型 API 保持不变">恢复默认设置</button>
         <span class="muted" id="settings-hint"></span>
         <button class="ghost-btn" id="settings-cancel" type="button">取消</button>
         <button class="primary-btn" id="settings-save" type="button">保存设置</button>

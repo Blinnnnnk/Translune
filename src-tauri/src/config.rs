@@ -42,7 +42,7 @@ pub fn history_path() -> PathBuf {
     dir().join("history.json")
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ApiConfig {
     pub provider: String,
@@ -67,6 +67,25 @@ impl Default for ApiConfig {
     }
 }
 
+/// 用户保存的模型配置：可在主界面右下角切换
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SavedModel {
+    pub id: String,
+    pub name: String,
+    pub api: ApiConfig,
+}
+
+/// 没有填写备注名时，用模型名作为显示名
+pub fn model_label(api: &ApiConfig) -> String {
+    let model = api.model.trim();
+    if model.is_empty() {
+        "未命名模型".into()
+    } else {
+        model.to_string()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GeneralConfig {
@@ -78,6 +97,10 @@ pub struct GeneralConfig {
     pub auto_translate: bool,
     pub show_diff: bool,
     pub word_detail: bool,
+    /// 当前模型不可用或额度用完时，自动切换到其他已保存的模型
+    pub auto_switch_model: bool,
+    /// Ctrl + 右键弹出 Translune 翻译 / 润色菜单
+    pub context_menu: bool,
     pub font_size: u16,
     pub source_lang: String,
     pub target_lang: String,
@@ -96,6 +119,8 @@ impl Default for GeneralConfig {
             auto_translate: true,
             show_diff: true,
             word_detail: true,
+            auto_switch_model: true,
+            context_menu: true,
             font_size: 15,
             source_lang: "auto".into(),
             target_lang: "auto".into(),
@@ -105,12 +130,107 @@ impl Default for GeneralConfig {
     }
 }
 
+/// 可编辑的快捷键绑定。全局快捷键（wake / show）使用 "Ctrl+Alt+T" 形式的组合键，
+/// 其中 wake 还支持 "DoubleCtrl+C" 表示连按两次 Ctrl+C；其余为窗口内快捷键。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShortcutConfig {
+    pub wake: String,
+    pub show: String,
+    pub replace: String,
+    pub rerun: String,
+    pub toggle_mode: String,
+    pub copy: String,
+    pub history: String,
+    pub settings: String,
+    pub hide: String,
+}
+
+impl Default for ShortcutConfig {
+    fn default() -> Self {
+        Self {
+            wake: "DoubleCtrl+C".into(),
+            show: "Ctrl+Shift+D".into(),
+            replace: "Ctrl+Enter".into(),
+            rerun: "Ctrl+Shift+Enter".into(),
+            toggle_mode: "Ctrl+Tab".into(),
+            copy: "Ctrl+Shift+C".into(),
+            history: "Ctrl+H".into(),
+            settings: "Ctrl+,".into(),
+            hide: "Esc".into(),
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub api: ApiConfig,
     pub general: GeneralConfig,
+    pub shortcuts: ShortcutConfig,
+    /// 生效的风格列表（包含内置风格，按显示顺序排列，均可编辑 / 删除 / 排序）
+    pub styles: Vec<Style>,
+    /// 旧版本的自定义风格字段，仅用于迁移到 styles
     pub custom_styles: Vec<Style>,
+    /// 用户保存的模型配置（可在主界面右下角切换）
+    pub models: Vec<SavedModel>,
+    /// 当前选中的模型 id
+    pub active_model: String,
+}
+
+/// 规范化配置：
+/// - styles 为空时，用内置风格 + 旧版 customStyles 生成初始列表（迁移旧配置）；
+/// - 修正空的 id / 名称 / 图标，去掉重复 id，保证至少有一个风格；
+/// - 保证 lastStyle 指向存在的风格。
+pub fn normalize(cfg: &mut Config) {
+    if cfg.styles.is_empty() {
+        let mut list = crate::styles::builtin_styles();
+        for old in cfg.custom_styles.drain(..) {
+            if !old.id.trim().is_empty() && !list.iter().any(|s| s.id == old.id) {
+                let mut s = old;
+                s.builtin = false;
+                list.push(s);
+            }
+        }
+        cfg.styles = list;
+    }
+    cfg.custom_styles.clear();
+    if cfg.styles.is_empty() {
+        cfg.styles = crate::styles::builtin_styles();
+    }
+    for (i, s) in cfg.styles.iter_mut().enumerate() {
+        if s.id.trim().is_empty() {
+            s.id = format!("style-{}", i);
+        }
+        if s.name.trim().is_empty() {
+            s.name = "未命名风格".into();
+        }
+        if s.icon.trim().is_empty() {
+            s.icon = "✦".into();
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    cfg.styles.retain(|s| seen.insert(s.id.clone()));
+    if !cfg.styles.iter().any(|s| s.id == cfg.general.last_style) {
+        cfg.general.last_style = cfg.styles[0].id.clone();
+    }
+
+    // 模型列表：允许为空（用户还没保存任何模型时，设置里直接显示模型详情页）
+    for (i, m) in cfg.models.iter_mut().enumerate() {
+        if m.id.trim().is_empty() {
+            m.id = format!("model-{}", i + 1);
+        }
+        if m.name.trim().is_empty() {
+            m.name = model_label(&m.api);
+        }
+    }
+    let mut seen_models = std::collections::HashSet::new();
+    cfg.models.retain(|m| seen_models.insert(m.id.clone()));
+    cfg.active_model = if cfg.models.iter().any(|m| m.id == cfg.active_model) {
+        cfg.active_model.clone()
+    } else {
+        cfg.models.first().map(|m| m.id.clone()).unwrap_or_default()
+    };
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -146,7 +266,9 @@ fn write_json<T: Serialize + ?Sized>(path: &PathBuf, value: &T) -> Result<(), St
 }
 
 pub fn load() -> Config {
-    read_json(&config_path()).unwrap_or_default()
+    let mut cfg: Config = read_json(&config_path()).unwrap_or_default();
+    normalize(&mut cfg);
+    cfg
 }
 
 pub fn save(cfg: &Config) -> Result<(), String> {
@@ -187,5 +309,77 @@ mod tests {
         );
         // 拿不到任何环境信息时退到当前目录
         assert_eq!(resolve_dir(None, None), PathBuf::from(".").join("Translune"));
+    }
+
+    #[test]
+    fn models_stay_empty_until_saved_and_active_stays_valid() {
+        // 还没有保存任何模型：列表保持为空，当前模型为空（设置里直接进模型详情页）
+        let mut cfg = Config::default();
+        cfg.api.model = "deepseek-flash".into();
+        normalize(&mut cfg);
+        assert!(cfg.models.is_empty());
+        assert_eq!(cfg.active_model, "");
+
+        // 重复 id 去重；active_model 失效时回落到第一个
+        let mut cfg = Config::default();
+        let first = SavedModel { id: "m1".into(), name: "A".into(), api: ApiConfig::default() };
+        cfg.models = vec![first.clone(), first];
+        cfg.active_model = "gone".into();
+        normalize(&mut cfg);
+        assert_eq!(cfg.models.len(), 1);
+        assert_eq!(cfg.active_model, "m1");
+
+        // 空 id / 空名称补齐
+        let mut cfg = Config::default();
+        cfg.models = vec![SavedModel {
+            id: "  ".into(),
+            name: " ".into(),
+            api: ApiConfig { model: "qwen-mt-flash".into(), ..Default::default() },
+        }];
+        cfg.active_model = "model-1".into();
+        normalize(&mut cfg);
+        assert_eq!(cfg.models[0].id, "model-1");
+        assert_eq!(cfg.models[0].name, "qwen-mt-flash");
+    }
+
+    #[test]
+    fn styles_normalization_migrates_and_keeps_edits() {
+        // 旧配置：没有 styles，只有 customStyles → 内置风格 + 旧自定义风格
+        let mut cfg = Config::default();
+        cfg.general.last_style = "gone".into();
+        cfg.custom_styles = vec![crate::styles::Style {
+            id: "c1".into(),
+            name: "我的风格".into(),
+            builtin: false,
+            ..Default::default()
+        }];
+        normalize(&mut cfg);
+        assert!(cfg.styles.len() > 1);
+        assert_eq!(cfg.styles.first().unwrap().id, "general");
+        assert_eq!(cfg.styles.last().unwrap().id, "c1");
+        assert!(cfg.custom_styles.is_empty());
+        assert_eq!(cfg.general.last_style, cfg.styles[0].id);
+
+        // 已编辑的内置风格（改名）与自定义顺序在下次规范化时保留
+        let mut edited = cfg.clone();
+        edited.styles[0].name = "通用（改）".into();
+        edited.styles.rotate_left(1);
+        edited.styles.rotate_right(1);
+        edited.styles.swap(0, 1);
+        let moved = edited.styles[0].id.clone();
+        edited.general.last_style = moved.clone();
+        normalize(&mut edited);
+        assert_eq!(edited.styles.len(), cfg.styles.len());
+        assert_eq!(edited.styles[0].id, moved);
+        assert!(edited.styles.iter().any(|s| s.id == "general" && s.name == "通用（改）"));
+        assert_eq!(edited.general.last_style, moved);
+
+        // id 重复时去重
+        let mut dup = cfg.clone();
+        let first = dup.styles[0].clone();
+        dup.styles.push(first);
+        let before = dup.styles.len();
+        normalize(&mut dup);
+        assert_eq!(dup.styles.len(), before - 1);
     }
 }

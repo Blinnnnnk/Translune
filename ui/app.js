@@ -15,10 +15,14 @@
       api: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-flash', temperature: 0.3, format: 'chat' },
       general: {
         theme: 'dark', autoHide: false, alwaysOnTop: false, autoStart: false, startHidden: false,
-        autoTranslate: true, showDiff: true, wordDetail: true, fontSize: 15, sourceLang: 'auto', targetLang: 'auto',
+        autoTranslate: true, showDiff: true, wordDetail: true, autoSwitchModel: true, contextMenu: true, fontSize: 15, sourceLang: 'auto', targetLang: 'auto',
         lastMode: 'translate', lastStyle: 'general',
       },
-      customStyles: [],
+      models: [
+        { id: 'm1', name: 'DeepSeek 日常', api: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-flash', temperature: 0.3, format: 'chat' } },
+        { id: 'm2', name: 'Qwen MT 翻译', api: { provider: 'qwen-mt', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', apiKey: '', model: 'qwen-mt-flash', temperature: 0.3, format: 'qwen-mt' } },
+      ],
+      activeModel: 'm1',
     },
     builtinStyles: [
       { id: 'general', name: '通用', icon: '✨', description: '准确、自然、流畅', translatePrompt: '', polishPrompt: '', builtin: true },
@@ -44,6 +48,9 @@
       },
     ],
   };
+  PREVIEW.defaultShortcuts = { wake: 'DoubleCtrl+C', show: 'Ctrl+Shift+D', replace: 'Ctrl+Enter', rerun: 'Ctrl+Shift+Enter', toggleMode: 'Ctrl+Tab', copy: 'Ctrl+Shift+C', history: 'Ctrl+H', settings: 'Ctrl+,', hide: 'Esc' };
+  PREVIEW.config.shortcuts = { ...PREVIEW.defaultShortcuts };
+  PREVIEW.config.styles = PREVIEW.builtinStyles.map((s) => ({ ...s }));
   const previewInvoke = async (cmd, args) => {
     if (cmd === 'bootstrap') return PREVIEW;
     if (cmd === 'start_task') {
@@ -74,15 +81,45 @@
       return id;
     }
     if (cmd === 'get_history') return PREVIEW.history;
+    if (cmd === 'default_config') {
+      return {
+        api: { ...PREVIEW.config.api },
+        general: {
+          theme: 'dark', autoHide: true, alwaysOnTop: false, autoStart: false, startHidden: false,
+          autoTranslate: true, showDiff: true, wordDetail: true, autoSwitchModel: true, contextMenu: true, fontSize: 15,
+          sourceLang: 'auto', targetLang: 'auto', lastMode: 'translate', lastStyle: 'general',
+        },
+        shortcuts: { ...PREVIEW.defaultShortcuts },
+        styles: PREVIEW.builtinStyles.map((s) => ({ ...s })),
+      };
+    }
     // 浏览器预览里没有来源窗口，模拟后端的 NO_TARGET
     if (cmd === 'replace_selection') throw 'NO_TARGET';
     return null;
   };
   const previewListen = async (name, cb) => { previewHandlers[name] = cb; return () => {}; };
+  // 仅浏览器预览用：手动触发一个后端事件，便于验证界面逻辑
+  if (!tauri) window.__previewEmit = (name, payload) => { const h = previewHandlers[name]; if (h) h({ payload }); };
   const invoke = tauri ? tauri.core.invoke : previewInvoke;
   const listen = tauri ? tauri.event.listen : previewListen;
 
   /* ---------------- 常量 ---------------- */
+  const DEFAULT_SHORTCUTS = {
+    wake: 'DoubleCtrl+C', show: 'Ctrl+Shift+D', replace: 'Ctrl+Enter', rerun: 'Ctrl+Shift+Enter',
+    toggleMode: 'Ctrl+Tab', copy: 'Ctrl+Shift+C', history: 'Ctrl+H', settings: 'Ctrl+,', hide: 'Esc',
+  };
+  const SHORTCUT_DEFS = [
+    { key: 'wake', label: '唤醒翻译 / 润色', desc: '在任意软件中生效，建议使用默认Ctrl+C+C组合', global: true, allowDouble: true },
+    { key: 'show', label: '显示 / 聚焦主窗口', desc: '全局生效的组合键，窗口在托盘里时也能唤出', global: true },
+    { key: 'replace', label: '替换原文', desc: '把结果替换回原软件中选中的文字' },
+    { key: 'rerun', label: '重新生成', desc: '立即重新翻译 / 润色' },
+    { key: 'toggleMode', label: '切换翻译 / 润色', desc: '在翻译和润色两种模式间切换' },
+    { key: 'copy', label: '复制结果', desc: '复制结果到剪贴板' },
+    { key: 'history', label: '历史记录', desc: '打开 / 关闭历史记录' },
+    { key: 'settings', label: '打开设置', desc: '打开设置弹窗' },
+    { key: 'hide', label: '隐藏窗口', desc: '隐藏到系统托盘' },
+  ];
+
   const PROVIDERS = [
     { id: 'deepseek', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash', models: ['deepseek-flash', 'deepseek-v4-pro'], format: 'chat' },
     { id: 'openai', name: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-6-luna', models: ['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6.1-terra'], format: 'chat' },
@@ -90,6 +127,8 @@
     { id: 'zhipu', name: '智谱 GLM', baseUrl: 'https://open.bigmodel.cn/api/paas/v4', model: 'glm-5.3-flash', models: ['glm-5.3-flash', 'glm-5.4', 'glm-5.3-flashx'], format: 'chat' },
     { id: 'qwen', name: '通义千问', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3.7-plus', models: ['qwen3.7-plus', 'qwen4-max', 'qwen3.8-flash'], format: 'chat' },
     { id: 'qwen-mt', name: '通义千问 Qwen-MT（翻译专用）', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-mt-flash', models: ['qwen-mt-flash', 'qwen-mt-plus', 'qwen-mt-lite'], format: 'qwen-mt' },
+    { id: 'minimax', name: 'MiniMax（国内）', baseUrl: 'https://api.minimax.cn/v1', model: 'MiniMax-M3.1-Flash', models: ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M4-Highspeed', 'MiniMax-M3'], format: 'chat' },
+    { id: 'minimax-intl', name: 'MiniMax（国际）', baseUrl: 'https://api.minimax.io/v1', model: 'MiniMax-M3.1-Flash', models: ['MiniMax-M3.1-Flash', 'MiniMax-M4', 'MiniMax-M4-Highspeed', 'MiniMax-M3'], format: 'chat' },
     { id: 'siliconflow', name: 'SiliconFlow 硅基流动', baseUrl: 'https://api.siliconflow.cn/v1', model: 'deepseek-ai/DeepSeek-V3.2', models: ['deepseek-ai/DeepSeek-V3.2', 'Qwen/Qwen3.6-27B', 'Pro/moonshotai/Kimi-K2.6', 'Pro/zai-org/GLM-5.1'], format: 'chat' },
     { id: 'groq', name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b', models: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'], format: 'chat' },
     { id: 'ollama', name: 'Ollama（本地）', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen3:4b', models: ['qwen3:4b', 'qwen3:30b', 'gemma3:4b', 'qwen2.5:7b'], format: 'chat' },
@@ -99,6 +138,7 @@
   const SVG = {
     edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4l10-10-4-4L4 16v4z"/><path d="M13.5 6.5l4 4"/></svg>',
     trash: '<svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13"/></svg>',
+    grip: '<svg viewBox="0 0 24 24"><path d="M8 6h.01M8 12h.01M8 18h.01M16 6h.01M16 12h.01M16 18h.01"/></svg>',
   };
 
   /* ---------------- 状态 ---------------- */
@@ -126,6 +166,11 @@
     debounceTimer: null,
     persistTimer: null,
     editingStyleId: null,
+    modelView: 'list',
+    editingModelId: null,
+    defaultShortcuts: null,
+    shortcutsDraft: null,
+    capturing: null,
   };
 
   // 小窗里的元素用 data-el 标记，与主界面同名的 id 对应
@@ -160,8 +205,212 @@
     return (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   }
 
+  /* ---------------- 模型配置：列表 / 详情 ---------------- */
+  function savedModels() {
+    return (state.config && Array.isArray(state.config.models) && state.config.models) || [];
+  }
+  function activeModelId() {
+    const list = savedModels();
+    const id = state.config && state.config.activeModel;
+    return list.some((m) => m.id === id) ? id : (list[0] ? list[0].id : '');
+  }
+  function autoModelName(api) {
+    const p = PROVIDERS.find((x) => x.id === (api && api.provider));
+    return (p ? p.name : '自定义') + (api && api.model ? ' · ' + api.model : '');
+  }
+  function modelLabel(m) {
+    if (!m) return '';
+    if (m.name && m.name.trim()) return m.name.trim();
+    return autoModelName(m.api || {});
+  }
+  function modelDetail(m) {
+    const api = (m && m.api) || {};
+    const p = PROVIDERS.find((x) => x.id === api.provider);
+    return (p ? p.name : '自定义') + ' · ' + (api.model || '未设置模型') + (api.format === 'qwen-mt' ? ' · Qwen MT' : '');
+  }
+  // 主界面右下角的模型选择；还没有保存任何模型时隐藏
+  function renderModelPicker() {
+    const sel = $('model-select');
+    if (!sel) return;
+    const wrap = sel.parentElement;
+    const list = savedModels();
+    if (!list.length) {
+      sel.textContent = '';
+      if (wrap) wrap.hidden = true;
+      return;
+    }
+    if (wrap) wrap.hidden = false;
+    const active = activeModelId();
+    sel.textContent = '';
+    for (const m of list) {
+      const o = el('option', '', modelLabel(m));
+      o.value = m.id;
+      sel.appendChild(o);
+    }
+    sel.value = active;
+    const cur = list.find((m) => m.id === active);
+    sel.title = cur ? '当前模型：' + modelDetail(cur) + '（点击切换）' : '';
+    sel.disabled = list.length <= 1;
+  }
+  // 设置里的模型列表：添加 / 编辑 / 删除
+  function renderModelsList() {
+    const host = $('models-list');
+    if (!host) return;
+    host.textContent = '';
+    const list = savedModels();
+    const active = activeModelId();
+    list.forEach((m) => {
+      const row = el('div', 'model-row' + (m.id === active ? ' is-active' : ''));
+      const main = el('div', 'm-main');
+      const name = el('div', 'm-name');
+      name.appendChild(el('span', '', modelLabel(m)));
+      if (m.id === active) name.appendChild(el('span', 'tag-builtin', '当前'));
+      main.append(name, el('div', 'm-desc', modelDetail(m)));
+      const actions = el('div', 's-actions');
+      const edit = el('button', 'ghost-btn s-act', '编辑');
+      edit.type = 'button';
+      edit.addEventListener('click', () => openModelDetail(m.id));
+      const del = el('button', 'ghost-btn s-act del', '删除');
+      del.type = 'button';
+      del.addEventListener('click', () => deleteModel(m.id));
+      actions.append(edit, del);
+      row.append(main, actions);
+      host.appendChild(row);
+    });
+  }
+  // 视图切换：没有任何已保存模型时直接显示详情页；否则显示列表
+  function renderModelView() {
+    const listView = $('models-list-view');
+    const detail = $('model-detail');
+    if (!listView || !detail) return;
+    const showList = state.modelView === 'list' && savedModels().length > 0;
+    listView.hidden = !showList;
+    detail.hidden = showList;
+    if (showList) renderModelsList();
+    else {
+      // 详情视图下清掉列表里的旧行，避免隐藏后仍留有上一次的内容
+      const host = $('models-list');
+      if (host) host.textContent = '';
+    }
+  }
+  function openModelList() {
+    if (!savedModels().length) {
+      openModelDetail(null);
+      return;
+    }
+    state.modelView = 'list';
+    state.editingModelId = null;
+    renderModelView();
+  }
+  function openModelDetail(id) {
+    const hasModels = savedModels().length > 0;
+    const m = id ? savedModels().find((x) => x.id === id) : null;
+    state.modelView = 'detail';
+    state.editingModelId = m ? m.id : null;
+    fillApiForm(m ? m.api : state.config.api);
+    $('cfg-model-name').value = m ? modelLabel(m) : '';
+    $('model-detail-title').textContent = m
+      ? '编辑模型'
+      : (hasModels ? '添加模型' : '还没有保存任何模型：填写下面的配置后点击「保存模型」');
+    $('model-detail-delete').hidden = !m;
+    $('model-detail-cancel').hidden = !hasModels;
+    $('cfg-test-result').textContent = '';
+    $('cfg-test-result').className = 'test-result';
+    renderModelView();
+  }
+  // 保存详情页里的模型：新建或更新，并设为当前模型
+  async function saveModelFromForm(opts = {}) {
+    const api = readApiForm();
+    const name = ($('cfg-model-name').value || '').trim() || autoModelName(api);
+    const cfg = cloneConfig();
+    const models = savedModels().map((m) => ({ ...m, api: { ...m.api } }));
+    let id = state.editingModelId;
+    if (id) {
+      const i = models.findIndex((m) => m.id === id);
+      if (i >= 0) {
+        models[i].api = { ...api };
+        models[i].name = name;
+      } else {
+        models.push({ id, name, api: { ...api } });
+      }
+    } else {
+      id = 'm' + Date.now().toString(36);
+      models.push({ id, name, api: { ...api } });
+    }
+    cfg.models = models;
+    cfg.activeModel = id;
+    cfg.api = { ...api };
+    await invoke('save_config', { config: cfg });
+    state.config = cfg;
+    state.editingModelId = null;
+    applyAppearance();
+    renderModelPicker();
+    openModelList();
+    if (!opts.silent) toast('模型「' + name + '」已保存');
+  }
+  // 主界面右下角切换模型
+  async function switchModel(id) {
+    const m = savedModels().find((x) => x.id === id);
+    if (!m) return;
+    const cfg = cloneConfig();
+    cfg.api = { ...m.api };
+    cfg.activeModel = id;
+    try {
+      await invoke('save_config', { config: cfg });
+      state.config = cfg;
+      applyAppearance();
+      renderModelPicker();
+      if (!$('settings-modal').hidden && state.modelView === 'list') renderModelsList();
+      toast('已切换到「' + modelLabel(m) + '」');
+    } catch (err) {
+      toast('切换失败：' + err);
+    }
+  }
+  async function deleteModel(id) {
+    const remaining = savedModels().filter((m) => m.id !== id).map((m) => ({ ...m, api: { ...m.api } }));
+    const cfg = cloneConfig();
+    cfg.models = remaining;
+    if (!remaining.length) {
+      // 一个都不剩：回到详情页，表单沿用当前这套配置作为初值
+      cfg.activeModel = '';
+    } else if (!remaining.some((m) => m.id === cfg.activeModel)) {
+      cfg.activeModel = remaining[0].id;
+      cfg.api = { ...remaining[0].api };
+    }
+    try {
+      await invoke('save_config', { config: cfg });
+      state.config = cfg;
+      applyAppearance();
+      renderModelPicker();
+      openModelList();
+      toast('模型已删除');
+    } catch (err) {
+      toast('删除失败：' + err);
+    }
+  }
+  // 唤醒文字：既支持纯字符串，也支持 { text, mode }（右键菜单指定了翻译 / 润色）
+  function readCapture(payload) {
+    if (typeof payload === 'string') return { text: payload, mode: '' };
+    if (payload && typeof payload === 'object') {
+      return {
+        text: typeof payload.text === 'string' ? payload.text : '',
+        mode: payload.mode === 'polish' || payload.mode === 'translate' ? payload.mode : '',
+      };
+    }
+    return { text: '', mode: '' };
+  }
+  // 外部入口（右键菜单）指定了模式：切换并落盘，但不立刻重新生成，随后统一处理这段文字
+  function applyRequestedMode(mode) {
+    state.mode = mode;
+    state.loaded = null;
+    syncModeButtons();
+    applyModeUi();
+    state.config.general.lastMode = mode;
+    persist();
+  }
+
   function allStyles() {
-    return [...state.builtinStyles, ...((state.config && state.config.customStyles) || [])];
+    return (state.config && Array.isArray(state.config.styles) && state.config.styles) || [];
   }
   function currentStyle() {
     return allStyles().find((s) => s.id === state.styleId) || allStyles()[0] || { name: '通用', icon: '✨' };
@@ -229,16 +478,6 @@
         const chip = el('button', 'chip' + (s.id === state.styleId ? ' is-active' : ''));
         chip.title = s.description || s.name;
         chip.append(el('span', 'chip-icon', s.icon || '✦'), el('span', '', s.name));
-        if (!s.builtin) {
-          const edit = el('span', 'chip-edit');
-          edit.title = '编辑风格';
-          edit.innerHTML = SVG.edit;
-          edit.addEventListener('click', (e) => {
-            e.stopPropagation();
-            openStyleModal(s.id);
-          });
-          chip.appendChild(edit);
-        }
         chip.addEventListener('click', () => selectStyle(s.id));
         host.appendChild(chip);
       }
@@ -647,6 +886,276 @@
     drawer.setAttribute('aria-hidden', String(!willOpen));
   }
 
+  /* ---------------- 快捷键 ---------------- */
+  function shortcutDefaults() {
+    return { ...DEFAULT_SHORTCUTS, ...(state.defaultShortcuts || {}) };
+  }
+  function shortcutsConfig() {
+    return { ...shortcutDefaults(), ...(state.config && state.config.shortcuts ? state.config.shortcuts : {}) };
+  }
+  // 当前生效的某个快捷键（如 sc('replace')）
+  function sc(key) {
+    return shortcutsConfig()[key] || DEFAULT_SHORTCUTS[key] || '';
+  }
+  const KEY_ALIASES = {
+    esc: 'escape', escape: 'escape', space: ' ', up: 'arrowup', arrowup: 'arrowup', down: 'arrowdown', arrowdown: 'arrowdown',
+    left: 'arrowleft', arrowleft: 'arrowleft', right: 'arrowright', arrowright: 'arrowright', del: 'delete', delete: 'delete',
+    ins: 'insert', insert: 'insert', return: 'enter', enter: 'enter', pgup: 'pageup', pageup: 'pageup', pgdn: 'pagedown', pagedown: 'pagedown',
+    backspace: 'backspace', tab: 'tab', home: 'home', end: 'end',
+  };
+  function normKey(k) {
+    if (k === undefined || k === null) return '';
+    const v = String(k).toLowerCase();
+    return KEY_ALIASES[v] || v;
+  }
+  const KEY_DISPLAY = {
+    ' ': 'Space', enter: 'Enter', tab: 'Tab', escape: 'Esc', backspace: 'Backspace', delete: 'Del', insert: 'Ins',
+    arrowup: 'Up', arrowdown: 'Down', arrowleft: 'Left', arrowright: 'Right', home: 'Home', end: 'End', pageup: 'PgUp', pagedown: 'PgDn', ',': ',',
+  };
+  function keyDisplay(k) {
+    const n = normKey(k);
+    if (KEY_DISPLAY[n]) return KEY_DISPLAY[n];
+    return n.length === 1 ? n.toUpperCase() : n.charAt(0).toUpperCase() + n.slice(1);
+  }
+  // 解析连按形式："DoubleCtrl+D"、"DoubleCtrl+Shift+D"
+  function parseDouble(text) {
+    const m = String(text || '').trim().match(/^double\s*(.+)$/i);
+    if (!m) return null;
+    const parts = m[1].split('+').map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 2) return null;
+    const out = { double: true, ctrl: false, alt: false, shift: false, meta: false, key: normKey(parts.pop()) };
+    for (const raw of parts) {
+      const mod = raw.toLowerCase();
+      if (mod === 'ctrl' || mod === 'control') out.ctrl = true;
+      else if (mod === 'alt') out.alt = true;
+      else if (mod === 'shift') out.shift = true;
+      else if (mod === 'win' || mod === 'meta' || mod === 'super') out.meta = true;
+      else return null;
+    }
+    if (!out.key) return null;
+    return out;
+  }
+  function modifierNames(p) {
+    const mods = [];
+    if (p.ctrl) mods.push('Ctrl');
+    if (p.alt) mods.push('Alt');
+    if (p.shift) mods.push('Shift');
+    if (p.meta) mods.push('Win');
+    return mods;
+  }
+  // 把 "Ctrl+Shift+D" 显示成 ['Ctrl','Shift','D']；"DoubleCtrl+D" 显示成 ['Ctrl','D','D']
+  function splitShortcut(text) {
+    const t = String(text || '').trim();
+    const d = parseDouble(t);
+    if (d) {
+      const k = keyDisplay(d.key);
+      return [...modifierNames(d), k, k];
+    }
+    return t.split('+').map((x) => x.trim()).filter(Boolean).map((x) => keyDisplay(x));
+  }
+  function parseShortcut(text) {
+    const t = String(text || '').trim();
+    if (!t) return null;
+    if (/^double/i.test(t)) return parseDouble(t);
+    const parts = t.split('+').map((x) => x.trim()).filter(Boolean);
+    if (parts.length < 1) return null;
+    if (parts.length === 1) {
+      // 单键（无修饰键）交由调用方按作用域校验；只有 Esc 与功能键可用于窗口内快捷键
+      return { ctrl: false, alt: false, shift: false, meta: false, key: normKey(parts[0]) };
+    }
+    const key = normKey(parts.pop());
+    const out = { ctrl: false, alt: false, shift: false, meta: false, key };
+    for (const raw of parts) {
+      const m = raw.toLowerCase();
+      if (m === 'ctrl' || m === 'control') out.ctrl = true;
+      else if (m === 'alt') out.alt = true;
+      else if (m === 'shift') out.shift = true;
+      else if (m === 'win' || m === 'meta' || m === 'super') out.meta = true;
+      else return null;
+    }
+    return out;
+  }
+  function matchShortcut(e, text) {
+    const p = parseShortcut(text);
+    if (!p || p.double) return false;
+    return Boolean(e.ctrlKey) === p.ctrl && Boolean(e.altKey) === p.alt && Boolean(e.shiftKey) === p.shift && Boolean(e.metaKey) === p.meta && normKey(e.key) === p.key;
+  }
+  const MODIFIER_KEYS = ['control', 'shift', 'alt', 'meta', 'os', 'altgraph', 'capslock', 'numlock', 'scrolllock', 'dead', 'process', 'unidentified'];
+  const GLOBAL_KEYS = new Set(['enter', 'tab', 'escape', 'space', 'backspace', 'delete', 'insert', 'home', 'end', 'pageup', 'pagedown', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
+  for (const c of 'abcdefghijklmnopqrstuvwxyz0123456789') GLOBAL_KEYS.add(c);
+  for (const ch of [44, 46, 47, 59, 39, 91, 93, 92, 45, 61, 96]) GLOBAL_KEYS.add(String.fromCharCode(ch));
+  for (let i = 1; i <= 24; i++) GLOBAL_KEYS.add('f' + i);
+
+  // 把键盘事件转成 "Ctrl+Shift+C" 形式的绑定字符串；只按了修饰键时返回 null
+  function shortcutFromEvent(e) {
+    const k = normKey(e.key);
+    if (!k || MODIFIER_KEYS.includes(k)) return null;
+    const mods = [];
+    if (e.ctrlKey) mods.push('Ctrl');
+    if (e.altKey) mods.push('Alt');
+    if (e.shiftKey) mods.push('Shift');
+    if (e.metaKey) mods.push('Win');
+    const display = k === ' ' ? 'Space'
+      : ['enter', 'tab', 'escape', 'backspace', 'delete', 'insert', 'home', 'end', 'pageup', 'pagedown', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k) || /^f\d{1,2}$/.test(k) || k.length === 1
+        ? keyDisplay(k)
+        : null;
+    if (!display) return null;
+    return [...mods, display].join('+');
+  }
+
+  const ABOUT_SHORTCUTS = [
+    ['wake', '在任意软件中唤醒并翻译选中文字'],
+    ['show', '显示 / 聚焦主窗口'],
+    ['replace', '把结果替换回原软件中的选中文字'],
+    ['rerun', '立即重新生成'],
+    ['toggleMode', '切换翻译 / 润色'],
+    ['copy', '复制结果'],
+    ['history', '历史记录'],
+    ['settings', '打开设置'],
+    ['hide', '隐藏窗口'],
+  ];
+  function renderAboutShortcuts() {
+    const host = $('about-shortcuts');
+    if (!host) return;
+    host.textContent = '';
+    for (const [key, label] of ABOUT_SHORTCUTS) {
+      const row = el('div');
+      for (const part of splitShortcut(sc(key))) row.appendChild(el('kbd', '', part));
+      row.appendChild(el('span', '', label));
+      host.appendChild(row);
+    }
+  }
+
+  function renderShortcutsList() {
+    const host = $('shortcuts-list');
+    if (!host) return;
+    host.textContent = '';
+    if (!state.shortcutsDraft) state.shortcutsDraft = shortcutsConfig();
+    const draft = state.shortcutsDraft;
+    for (const def of SHORTCUT_DEFS) {
+      const row = el('div', 'shortcut-row');
+      const info = el('div', 'shortcut-info');
+      info.append(el('div', 'shortcut-label', def.label), el('div', 'shortcut-desc', def.desc));
+      row.appendChild(info);
+      const capturing = state.capturing && state.capturing.key === def.key;
+      const btn = el('button', 'shortcut-btn' + (capturing ? ' is-capturing' : ''));
+      btn.type = 'button';
+      btn.title = '点击后按下新的快捷键';
+      btn.textContent = capturing ? (state.capturing.lastCombo ? state.capturing.lastCombo + ' …' : '请按下快捷键…') : (draft[def.key] || DEFAULT_SHORTCUTS[def.key]);
+      btn.addEventListener('click', () => startCapture(def.key));
+      row.appendChild(btn);
+      host.appendChild(row);
+    }
+    const hint = $('shortcuts-capture-hint');
+    if (hint) hint.textContent = state.capturing ? (state.capturing.hint || '正在录制：按 Esc 取消；全局快捷键需要包含 Ctrl / Alt / Shift。') : '';
+  }
+
+  const DOUBLE_CAPTURE_MS = 700;
+  let captureTimer = null;
+  function clearCaptureTimer() {
+    if (captureTimer) {
+      clearTimeout(captureTimer);
+      captureTimer = null;
+    }
+  }
+  function startCapture(key) {
+    clearCaptureTimer();
+    state.capturing = { key, lastCombo: null, lastTime: 0, hint: '' };
+    renderShortcutsList();
+  }
+  function stopCapture() {
+    clearCaptureTimer();
+    state.capturing = null;
+    renderShortcutsList();
+  }
+  function assignShortcut(key, value) {
+    if (!state.shortcutsDraft) state.shortcutsDraft = shortcutsConfig();
+    state.shortcutsDraft[key] = value;
+    renderShortcutsList();
+  }
+  // 同一作用域内不能重复；「连按两次 X」与普通组合键 X 也互相冲突（第一次按键就会触发对方）
+  function shortcutConflict(def, value) {
+    const draft = state.shortcutsDraft || shortcutsConfig();
+    const norm = String(value || '').toLowerCase();
+    const normDouble = norm.startsWith('double');
+    const normPlain = normDouble ? norm.slice(6) : norm;
+    return SHORTCUT_DEFS.find((d) => {
+      if (d.key === def.key || Boolean(d.global) !== Boolean(def.global)) return false;
+      const cur = String(draft[d.key] || DEFAULT_SHORTCUTS[d.key] || '').toLowerCase();
+      if (cur === norm) return true;
+      const curDouble = cur.startsWith('double');
+      if (curDouble === normDouble) return false;
+      return (curDouble ? cur.slice(6) : cur) === normPlain;
+    });
+  }
+  function tryAssignShortcut(def, value) {
+    const other = shortcutConflict(def, value);
+    if (other) {
+      toast('这个快捷键已被「' + other.label + '」占用');
+      return false;
+    }
+    assignShortcut(def.key, value);
+    stopCapture();
+    return true;
+  }
+  // 录制快捷键期间的键盘处理：拦截事件，不触发窗口内快捷键
+  function handleCaptureKey(e) {
+    const cap = state.capturing;
+    if (!cap) return false;
+    const def = SHORTCUT_DEFS.find((d) => d.key === cap.key);
+    if (!def) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    const k = normKey(e.key);
+    if (!k || MODIFIER_KEYS.includes(k)) return true;
+    // Esc 取消录制（不带修饰键时）
+    if (k === 'escape' && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) {
+      stopCapture();
+      return true;
+    }
+    const combo = shortcutFromEvent(e);
+    if (!combo) return true;
+    const parsed = parseShortcut(combo);
+    if (!parsed) return true;
+    const hasMod = parsed.ctrl || parsed.alt || parsed.shift || parsed.meta;
+    if (def.global) {
+      if (!hasMod) {
+        toast('全局快捷键需要包含 Ctrl / Alt / Shift');
+        return true;
+      }
+      if (!GLOBAL_KEYS.has(parsed.key)) {
+        toast('全局快捷键不支持这个按键');
+        return true;
+      }
+    } else if (!hasMod && !/^f\d{1,2}$/.test(parsed.key) && parsed.key !== 'escape') {
+      toast('窗口内快捷键需要包含 Ctrl / Alt / Shift（功能键与 Esc 除外）');
+      return true;
+    }
+    // 支持连按的快捷键（唤醒）：同一组合键连按两次录成「连按两次 X」；只按一次则稍后落为普通组合键 X
+    if (def.allowDouble && hasMod) {
+      const now = Date.now();
+      if (cap.lastCombo === combo && now - cap.lastTime <= DOUBLE_CAPTURE_MS) {
+        clearCaptureTimer();
+        tryAssignShortcut(def, 'Double' + combo);
+        return true;
+      }
+      cap.lastCombo = combo;
+      cap.lastTime = now;
+      clearCaptureTimer();
+      cap.hint = '已记录 ' + combo + '：再按一次 ' + combo + ' 设为「连按两次 ' + combo + '」；只按一次则设为 ' + combo + '；按 Esc 取消。';
+      renderShortcutsList();
+      captureTimer = setTimeout(() => {
+        captureTimer = null;
+        const cur = state.capturing;
+        if (!cur || cur.key !== def.key || cur.lastCombo !== combo) return;
+        tryAssignShortcut(def, combo);
+      }, DOUBLE_CAPTURE_MS);
+      return true;
+    }
+    tryAssignShortcut(def, combo);
+    return true;
+  }
+
   /* ---------------- 设置 ---------------- */
   function setSwitch(id, value) {
     $(id).setAttribute('aria-checked', String(Boolean(value)));
@@ -659,11 +1168,11 @@
     document.querySelectorAll('#settings-tabs .tab').forEach((t) => t.classList.toggle('is-active', t.dataset.tab === name));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('is-active', p.dataset.panel === name));
     if (name === 'styles') renderStylesList();
+    if (name === 'shortcuts') renderShortcutsList();
   }
 
-  function fillSettingsForm() {
-    const a = state.config.api;
-    const g = state.config.general;
+  // 模型详情页的表单：按给定的 API 配置填充
+  function fillApiForm(a) {
     const sel = $('cfg-provider');
     sel.textContent = '';
     for (const p of PROVIDERS) {
@@ -681,12 +1190,19 @@
     syncProviderHints();
     $('cfg-temp').value = a.temperature;
     $('cfg-temp-val').textContent = Number(a.temperature).toFixed(2);
+  }
+
+  function fillSettingsForm() {
+    const g = state.config.general;
+    fillApiForm(state.config.api);
     document.querySelectorAll('#cfg-theme button').forEach((b) => b.classList.toggle('is-active', b.dataset.value === g.theme));
     $('cfg-fontsize').value = g.fontSize;
     $('cfg-fontsize-val').textContent = g.fontSize;
     setSwitch('cfg-autotranslate', g.autoTranslate);
     setSwitch('cfg-showdiff', g.showDiff);
     setSwitch('cfg-worddetail', g.wordDetail !== false);
+    setSwitch('cfg-autoswitch', g.autoSwitchModel !== false);
+    setSwitch('cfg-contextmenu', g.contextMenu !== false);
     setSwitch('cfg-autohide', g.autoHide);
     setSwitch('cfg-ontop', g.alwaysOnTop);
     setSwitch('cfg-autostart', g.autoStart);
@@ -730,33 +1246,53 @@
 
   function openSettings(tab) {
     fillSettingsForm();
+    openModelList();
+    state.shortcutsDraft = shortcutsConfig();
+    state.capturing = null;
     activateTab(tab || 'api');
     $('settings-modal').hidden = false;
   }
 
   function closeSettings() {
+    state.capturing = null;
     $('settings-modal').hidden = true;
   }
 
   async function saveSettings() {
+    // 停在模型 API 页的详情视图时，先把填好的模型存下来，避免关掉设置就丢了
+    const onApiTab = (document.querySelector('#settings-tabs .tab.is-active') || {}).dataset;
+    if (state.modelView === 'detail' && onApiTab && onApiTab.tab === 'api') {
+      try {
+        await saveModelFromForm({ silent: true });
+      } catch (err) {
+        $('settings-hint').textContent = String(err);
+        return;
+      }
+    }
     const cfg = cloneConfig();
-    cfg.api = readApiForm();
     const g = cfg.general;
     g.theme = document.querySelector('#cfg-theme button.is-active').dataset.value;
     g.fontSize = Number($('cfg-fontsize').value);
     g.autoTranslate = getSwitch('cfg-autotranslate');
     g.showDiff = getSwitch('cfg-showdiff');
     g.wordDetail = getSwitch('cfg-worddetail');
+    g.autoSwitchModel = getSwitch('cfg-autoswitch');
+    g.contextMenu = getSwitch('cfg-contextmenu');
     g.autoHide = getSwitch('cfg-autohide');
     g.alwaysOnTop = getSwitch('cfg-ontop');
     g.autoStart = getSwitch('cfg-autostart');
     g.startHidden = getSwitch('cfg-starthidden');
+    cfg.shortcuts = { ...shortcutDefaults(), ...(state.shortcutsDraft || shortcutsConfig()) };
     try {
       await invoke('save_config', { config: cfg });
       state.config = cfg;
+      state.shortcutsDraft = null;
+      state.capturing = null;
       applyAppearance();
       setMode(state.mode, { silent: true });
       renderStyles();
+      renderModelPicker();
+      renderAboutShortcuts();
       closeSettings();
       toast('设置已保存');
     } catch (err) {
@@ -784,9 +1320,17 @@
 
   function renderStylesList() {
     const host = $('styles-list');
+    if (!host) return;
     host.textContent = '';
-    for (const s of allStyles()) {
+    const list = allStyles();
+    list.forEach((s) => {
       const row = el('div', 'style-row');
+      row.dataset.id = s.id;
+      // 排序：按住这一行（或左侧手柄）直接拖动
+      const grip = el('div', 's-drag');
+      grip.innerHTML = SVG.grip;
+      grip.title = '按住拖动调整顺序';
+      row.appendChild(grip);
       row.appendChild(el('div', 's-icon', s.icon || '✦'));
       const main = el('div', 's-main');
       const name = el('div', 's-name');
@@ -794,16 +1338,177 @@
       if (s.builtin) name.appendChild(el('span', 'tag-builtin', '内置'));
       main.append(name, el('div', 's-desc', s.description || '—'));
       row.appendChild(main);
-      if (!s.builtin) {
-        const edit = el('button', 'ghost-btn', '编辑');
-        edit.addEventListener('click', () => openStyleModal(s.id));
-        row.appendChild(edit);
-      }
+      // 编辑 / 删除：内置与自定义风格都可用
+      const actions = el('div', 's-actions');
+      const edit = el('button', 'ghost-btn s-act', '编辑');
+      edit.type = 'button';
+      edit.addEventListener('click', () => openStyleModal(s.id));
+      const del = el('button', 'ghost-btn s-act del', '删除');
+      del.type = 'button';
+      del.disabled = list.length <= 1;
+      del.title = list.length <= 1 ? '至少保留一个风格' : '删除风格';
+      del.addEventListener('click', () => deleteStyleById(s.id));
+      actions.append(edit, del);
+      row.appendChild(actions);
       host.appendChild(row);
+    });
+    bindStyleDrag(host);
+  }
+
+  // 拖动排序：列表只绑定一次，按下时再取当前行
+  function bindStyleDrag(host) {
+    if (host.dataset.dragBound === '1') return;
+    host.dataset.dragBound = '1';
+    host.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest('button')) return;
+      const row = e.target.closest('.style-row');
+      if (!row || row.parentElement !== host) return;
+      startStyleDrag(e, host, row);
+    });
+  }
+
+  function startStyleDrag(e, host, row) {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const rect = row.getBoundingClientRect();
+    let dragging = false;
+    let ghost = null;
+    const finish = async (commit) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      if (!dragging) return;
+      if (ghost) ghost.remove();
+      row.classList.remove('is-dragging');
+      document.body.classList.remove('is-sorting');
+      const order = [...host.querySelectorAll('.style-row')].map((r) => r.dataset.id);
+      const list = allStyles();
+      const next = order.map((id) => list.find((s) => s.id === id)).filter(Boolean);
+      const unchanged = next.length === list.length && next.every((s, i) => s.id === list[i].id);
+      if (!commit || unchanged) {
+        renderStylesList();
+        return;
+      }
+      const cfg = cloneConfig();
+      cfg.styles = next.map((s) => ({ ...s }));
+      await persistStyles(cfg);
+    };
+    const onMove = (ev) => {
+      if (!dragging) {
+        if (Math.abs(ev.clientY - startY) < 4 && Math.abs(ev.clientX - startX) < 4) return;
+        dragging = true;
+        ghost = row.cloneNode(true);
+        ghost.classList.add('s-ghost');
+        ghost.style.width = rect.width + 'px';
+        ghost.style.left = rect.left + 'px';
+        ghost.style.top = rect.top + 'px';
+        document.body.appendChild(ghost);
+        row.classList.add('is-dragging');
+        document.body.classList.add('is-sorting');
+      }
+      ghost.style.transform = 'translate(' + (ev.clientX - startX) + 'px,' + (ev.clientY - startY) + 'px)';
+      // 指针越过某一行的中线就把被拖动的行插到它前面
+      let target = null;
+      for (const r of host.querySelectorAll('.style-row')) {
+        if (r === row) continue;
+        const b = r.getBoundingClientRect();
+        if (ev.clientY < b.top + b.height / 2) {
+          target = r;
+          break;
+        }
+      }
+      if (target) host.insertBefore(row, target);
+      else host.appendChild(row);
+    };
+    const onUp = () => { finish(true); };
+    const onCancel = () => { finish(false); };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+  }
+  /// 保存风格列表（新增 / 编辑 / 删除 / 排序共用），并刷新风格栏与列表
+  async function persistStyles(cfg, message) {
+    try {
+      await invoke('save_config', { config: cfg });
+      state.config = cfg;
+      renderStyles();
+      renderTargetHead();
+      renderStylesList();
+      if (message) toast(message);
+      return true;
+    } catch (err) {
+      toast('保存失败：' + err);
+      return false;
     }
   }
 
-  /* ---------------- 自定义风格 ---------------- */
+  // 恢复默认设置：保留模型 API，把通用设置、快捷键与风格恢复为出厂默认。
+  // 需要点两次确认，避免误触把自定义风格和快捷键清掉。
+  let resetArmedAt = 0;
+  async function resetAllSettings(btn) {
+    const label = '恢复默认设置';
+    if (Date.now() - resetArmedAt > 3000) {
+      resetArmedAt = Date.now();
+      btn.textContent = '再点一次确认恢复';
+      btn.classList.add('is-armed');
+      $('settings-hint').textContent = '将恢复通用设置、快捷键与风格；模型 API 保持不变。';
+      setTimeout(() => {
+        if (Date.now() - resetArmedAt >= 3000) {
+          btn.textContent = label;
+          btn.classList.remove('is-armed');
+          $('settings-hint').textContent = '';
+        }
+      }, 3100);
+      return;
+    }
+    resetArmedAt = 0;
+    btn.textContent = label;
+    btn.classList.remove('is-armed');
+    try {
+      const def = await invoke('default_config');
+      const cfg = cloneConfig();
+      cfg.general = { ...(def.general || {}) };
+      cfg.shortcuts = { ...(def.shortcuts || shortcutDefaults()) };
+      cfg.styles = ((def.styles && def.styles.length ? def.styles : state.builtinStyles) || []).map((s) => ({ ...s }));
+      await invoke('save_config', { config: cfg });
+      state.config = cfg;
+      if (def.shortcuts) state.defaultShortcuts = def.shortcuts;
+      state.shortcutsDraft = null;
+      state.capturing = null;
+      const g = cfg.general;
+      state.mode = g.lastMode === 'polish' ? 'polish' : 'translate';
+      state.styleId = allStyles().some((s) => s.id === g.lastStyle) ? g.lastStyle : allStyles()[0].id;
+      state.sourceLang = state.langs.some((l) => l.code === g.sourceLang) ? g.sourceLang : 'auto';
+      state.targetLang = state.langs.some((l) => l.code === g.targetLang) ? g.targetLang : 'auto';
+      applyAppearance();
+      renderLangs();
+      renderStyles();
+      renderModelPicker();
+      setMode(state.mode, { silent: true });
+      renderStylesList();
+      renderShortcutsList();
+      renderAboutShortcuts();
+      fillSettingsForm();
+      openModelList();
+      $('settings-hint').textContent = '';
+      toast('已恢复默认设置（模型 API 保持不变）');
+    } catch (err) {
+      $('settings-hint').textContent = String(err);
+    }
+  }
+
+  async function resetStyles() {
+    const defaults = (state.builtinStyles || []).map((s) => ({ ...s }));
+    if (!defaults.length) return;
+    const cfg = cloneConfig();
+    cfg.styles = defaults;
+    if (!defaults.some((s) => s.id === state.styleId)) state.styleId = defaults[0].id;
+    cfg.general.lastStyle = state.styleId;
+    await persistStyles(cfg, '已恢复默认风格');
+  }
+
+  /* ---------------- 风格编辑（内置与自定义都可编辑） ---------------- */
   function openStyleModal(id) {
     state.editingStyleId = id || null;
     const s = id ? allStyles().find((x) => x.id === id) : null;
@@ -829,21 +1534,22 @@
       $('style-name').focus();
       return;
     }
+    const list = allStyles().map((s) => ({ ...s }));
+    const id = state.editingStyleId || 'c' + Date.now();
+    const idx = list.findIndex((s) => s.id === id);
     const style = {
-      id: state.editingStyleId || 'c' + Date.now(),
+      id,
       name,
       icon: $('style-icon').value.trim() || '✦',
       description: $('style-desc').value.trim(),
       translatePrompt: $('style-translate').value.trim(),
       polishPrompt: $('style-polish').value.trim(),
-      builtin: false,
+      builtin: idx >= 0 ? Boolean(list[idx].builtin) : false,
     };
-    const list = (state.config.customStyles || []).slice();
-    const idx = list.findIndex((s) => s.id === style.id);
     if (idx >= 0) list[idx] = style;
     else list.push(style);
     const cfg = cloneConfig();
-    cfg.customStyles = list;
+    cfg.styles = list;
     try {
       await invoke('save_config', { config: cfg });
       state.config = cfg;
@@ -856,24 +1562,30 @@
     }
   }
 
+  async function deleteStyleById(id) {
+    const list = allStyles();
+    if (list.length <= 1) {
+      toast('至少保留一个风格');
+      return;
+    }
+    const remaining = list.filter((s) => s.id !== id).map((s) => ({ ...s }));
+    const cfg = cloneConfig();
+    cfg.styles = remaining;
+    const nextId = remaining[0].id;
+    const wasSelected = state.styleId === id;
+    if (wasSelected) state.styleId = nextId;
+    if (cfg.general.lastStyle === id || !remaining.some((s) => s.id === cfg.general.lastStyle)) cfg.general.lastStyle = state.styleId;
+    const ok = await persistStyles(cfg);
+    if (ok) {
+      closeStyleModal();
+      toast('风格已删除，可在风格管理里「恢复默认」');
+    }
+  }
+
   async function deleteStyle() {
     const id = state.editingStyleId;
     if (!id) return;
-    const cfg = cloneConfig();
-    cfg.customStyles = (cfg.customStyles || []).filter((s) => s.id !== id);
-    if (cfg.general.lastStyle === id) cfg.general.lastStyle = 'general';
-    try {
-      await invoke('save_config', { config: cfg });
-      state.config = cfg;
-      closeStyleModal();
-      if (state.styleId === id) state.styleId = 'general';
-      renderStyles();
-      renderTargetHead();
-      renderStylesList();
-      toast('风格已删除');
-    } catch (err) {
-      toast('删除失败：' + err);
-    }
+    await deleteStyleById(id);
   }
 
   /* ---------------- 小窗：拖动分隔条调整原文区与结果区的大小 ---------------- */
@@ -952,7 +1664,7 @@
       scheduleRun();
     });
     $('source-text').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' && e.ctrlKey) {
+      if (matchShortcut(e, sc('replace'))) {
         e.preventDefault();
         replaceResult();
       }
@@ -1042,6 +1754,7 @@
     // 设置弹窗
     $('settings-close').addEventListener('click', closeSettings);
     $('settings-cancel').addEventListener('click', closeSettings);
+    $('settings-reset').addEventListener('click', (e) => resetAllSettings(e.currentTarget));
     $('settings-save').addEventListener('click', saveSettings);
     $('settings-tabs').addEventListener('click', (e) => {
       const tab = e.target.closest('.tab');
@@ -1091,7 +1804,23 @@
       });
     });
     $('cfg-test').addEventListener('click', testConnection);
+    $('models-add').addEventListener('click', () => openModelDetail(null));
+    $('model-detail-save').addEventListener('click', () => {
+      saveModelFromForm().catch((err) => { $('settings-hint').textContent = String(err); });
+    });
+    $('model-detail-cancel').addEventListener('click', openModelList);
+    $('model-detail-delete').addEventListener('click', () => {
+      if (state.editingModelId) deleteModel(state.editingModelId);
+    });
+    const modelSelect = $('model-select');
+    if (modelSelect) modelSelect.addEventListener('change', (e) => switchModel(e.target.value));
     $('styles-new').addEventListener('click', () => openStyleModal(null));
+    $('styles-reset').addEventListener('click', resetStyles);
+    $('shortcuts-reset').addEventListener('click', () => {
+      state.shortcutsDraft = shortcutDefaults();
+      state.capturing = null;
+      renderShortcutsList();
+    });
 
     // 风格弹窗
     $('style-close').addEventListener('click', closeStyleModal);
@@ -1105,37 +1834,46 @@
   }
 
   function bindGlobal() {
+    // 录制快捷键时优先拦截键盘事件
+    document.addEventListener('keydown', handleCaptureKey, true);
     document.addEventListener('keydown', (e) => {
-      const key = e.key.toLowerCase();
+      if (state.capturing) return;
       const styleModal = $('style-modal');
       const settingsModal = $('settings-modal');
       const drawer = $('history-drawer');
+      // Esc 先用于关闭弹窗 / 抽屉；没有可关闭的内容时再交给「隐藏窗口」快捷键处理
       if (e.key === 'Escape') {
-        if (styleModal && !styleModal.hidden) closeStyleModal();
-        else if (settingsModal && !settingsModal.hidden) closeSettings();
-        else if (drawer && drawer.classList.contains('is-open')) toggleDrawer(false);
-        else invoke(QUICK ? 'hide_quick' : 'hide_window');
-        return;
+        if (styleModal && !styleModal.hidden) { closeStyleModal(); return; }
+        if (settingsModal && !settingsModal.hidden) { closeSettings(); return; }
+        if (drawer && drawer.classList.contains('is-open')) { toggleDrawer(false); return; }
       }
       if (modalOpen()) return;
-      if (e.ctrlKey && e.key === 'Enter') {
+      const active = document.activeElement;
+      const typing = active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable);
+      if (matchShortcut(e, sc('replace'))) {
         e.preventDefault();
         replaceResult();
-      } else if (e.ctrlKey && e.shiftKey && e.key === 'Enter') {
+      } else if (matchShortcut(e, sc('rerun'))) {
         e.preventDefault();
         run(true);
-      } else if (e.ctrlKey && e.key === 'Tab') {
+      } else if (matchShortcut(e, sc('toggleMode'))) {
         e.preventDefault();
         setMode(state.mode === 'translate' ? 'polish' : 'translate');
-      } else if (e.ctrlKey && e.shiftKey && key === 'c') {
+      } else if (matchShortcut(e, sc('copy'))) {
         e.preventDefault();
         copyResult();
-      } else if (!QUICK && e.ctrlKey && key === 'h') {
+      } else if (!QUICK && matchShortcut(e, sc('history'))) {
         e.preventDefault();
         toggleDrawer();
-      } else if (!QUICK && e.ctrlKey && e.key === ',') {
+      } else if (!QUICK && matchShortcut(e, sc('settings'))) {
         e.preventDefault();
         openSettings('api');
+      } else if (matchShortcut(e, sc('hide'))) {
+        // 在输入框里打字时，单键快捷键（例如 Esc）仍然生效；其他单键不允许设为窗口快捷键
+        if (!typing || e.ctrlKey || e.altKey || e.metaKey || normKey(e.key) === 'escape') {
+          e.preventDefault();
+          invoke(QUICK ? 'hide_quick' : 'hide_window');
+        }
       }
     });
 
@@ -1157,26 +1895,31 @@
     const data = await invoke('bootstrap');
     state.config = data.config;
     state.builtinStyles = data.builtinStyles || [];
+    state.defaultShortcuts = data.defaultShortcuts || null;
     state.langs = data.langs || [];
     state.history = data.history || [];
     state.version = data.version;
     state.autoRule = data.autoRule || '';
     $('target-lang').title = '目标语言（' + (state.autoRule || '自动') + '）';
 
+    if (!Array.isArray(state.config.styles) || !state.config.styles.length) state.config.styles = (state.builtinStyles || []).map((s) => ({ ...s }));
+    state.config.shortcuts = shortcutsConfig();
     const g = state.config.general;
     state.mode = g.lastMode === 'polish' ? 'polish' : 'translate';
-    state.styleId = allStyles().some((s) => s.id === g.lastStyle) ? g.lastStyle : 'general';
+    state.styleId = allStyles().some((s) => s.id === g.lastStyle) ? g.lastStyle : allStyles()[0].id;
     state.sourceLang = state.langs.some((l) => l.code === g.sourceLang) ? g.sourceLang : 'auto';
     state.targetLang = state.langs.some((l) => l.code === g.targetLang) ? g.targetLang : 'auto';
 
     applyAppearance();
     renderLangs();
     renderStyles();
+    renderModelPicker();
     setMode(state.mode, { silent: true });
     updateCount();
     renderResult();
     bind();
     bindGlobal();
+    renderAboutShortcuts();
 
     // 任务元信息：是否为单个词语的词典式释义
     await listen('llm-meta', (e) => {
@@ -1216,7 +1959,9 @@
     });
     // 两个窗口各听各的事件名：主界面 main-capture，小窗 quick-capture
     await listen(QUICK ? 'quick-capture' : 'main-capture', (e) => {
-      const text = typeof e.payload === 'string' ? e.payload : '';
+      const cap = readCapture(e.payload);
+      if (cap.mode && cap.mode !== state.mode) applyRequestedMode(cap.mode);
+      const text = cap.text;
       state.quick = true;
       $('source-text').value = text;
       updateCount();
@@ -1230,10 +1975,17 @@
         $('source-text').focus();
       }
     });
+    // 自动切换模型：当前模型不可用或额度用完时，后端换用其他模型并通知界面
+    await listen('model-switched', (e) => {
+      const p = e.payload || {};
+      toast('「' + (p.from || '当前模型') + '」不可用或额度已用完，已自动切换到「' + (p.to || '其他模型') + '」');
+    });
     if (!QUICK) await listen('open-settings', () => openSettings('api'));
     // 主界面已打开时，唤醒的文字直接交给主界面处理
     await listen('open-in-main', (e) => {
-      const text = typeof e.payload === 'string' ? e.payload : '';
+      const cap = readCapture(e.payload);
+      if (cap.mode && cap.mode !== state.mode) applyRequestedMode(cap.mode);
+      const text = cap.text;
       state.quick = false;
       $('source-text').value = text;
       updateCount();
@@ -1257,7 +2009,17 @@
       applyAppearance();
       renderLangs();
       renderStyles();
+      renderModelPicker();
       applyModeUi();
+      renderAboutShortcuts();
+      const stylesList = $('styles-list');
+      if (stylesList) renderStylesList();
+      if (!$('settings-modal').hidden && state.modelView === 'list') renderModelsList();
+      if (!$('shortcuts-list') || state.capturing) return;
+      if (!$('settings-modal').hidden) {
+        state.shortcutsDraft = shortcutsConfig();
+        renderShortcutsList();
+      }
     });
   }
 

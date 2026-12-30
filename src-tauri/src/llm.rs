@@ -345,6 +345,19 @@ fn friendly_error(status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
+/// 判断错误是否属于「模型不可用或额度用完」，用于自动切换到其他已保存的模型。
+/// 只在请求尚未输出任何内容时才会切换，避免把两次输出拼在一起。
+pub fn is_model_unavailable(message: &str) -> bool {
+    let m = message.to_lowercase();
+    const KEYS: [&str; 22] = [
+        "401", "402", "403", "404", "429",
+        "额度", "余额", "配额", "限流", "不可用", "不存在", "没有权限",
+        "quota", "insufficient", "balance", "rate limit", "unavailable",
+        "model_not_found", "does not exist", "invalid api key", "unauthorized", "forbidden",
+    ];
+    KEYS.iter().any(|k| m.contains(k))
+}
+
 pub fn build_system_prompt(mode: &str, style: &Style, source_lang: &str, target_lang: &str) -> String {
     if mode == "polish" {
         format!(
@@ -493,6 +506,9 @@ mod tests {
             "https://open.bigmodel.cn/api/paas/v4/chat/completions"
         );
         assert_eq!(normalize_endpoint("https://x.dev/v1/chat/completions"), "https://x.dev/v1/chat/completions");
+        // MiniMax 开放平台（国内 api.minimax.cn / 国际 api.minimax.io）都是 OpenAI 兼容的 /v1 端点
+        assert_eq!(normalize_endpoint("https://api.minimax.cn/v1"), "https://api.minimax.cn/v1/chat/completions");
+        assert_eq!(normalize_endpoint("https://api.minimax.io/v1"), "https://api.minimax.io/v1/chat/completions");
     }
 
     #[test]
@@ -653,6 +669,21 @@ mod tests {
             assert!(auto_zh_word.contains("英语（en）"));
             assert!(auto_en_word.contains("简体中文（zh）"));
         }
+    }
+
+    #[test]
+    fn detects_unavailable_or_exhausted_models() {
+        // 额度用完 / 限流 / 鉴权失败 / 模型不存在 / 服务不可用：都应当换下一个模型
+        assert!(is_model_unavailable("请求过于频繁或额度不足（429），请稍后再试"));
+        assert!(is_model_unavailable("API Key 无效或没有权限（401/403），请在设置中检查密钥"));
+        assert!(is_model_unavailable("接口或模型不存在（404），请检查 Base URL 与模型名称"));
+        assert!(is_model_unavailable("模型服务暂时不可用（5xx），请稍后重试"));
+        assert!(is_model_unavailable("insufficient_quota: You exceeded your current quota"));
+        assert!(is_model_unavailable("model_not_found: the model does not exist"));
+        // 普通错误不触发切换
+        assert!(!is_model_unavailable("请输入要处理的文本"));
+        assert!(!is_model_unavailable("读取模型输出中断：connection reset"));
+        assert!(!is_model_unavailable("无法连接到模型服务，请检查网络与 Base URL"));
     }
 
     #[test]

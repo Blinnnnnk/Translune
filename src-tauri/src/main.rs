@@ -3,6 +3,7 @@
 mod autostart;
 mod commands;
 mod config;
+mod context_menu;
 mod hotkey;
 mod inject;
 mod langs;
@@ -87,7 +88,10 @@ fn main() {
                 inject::round_corners(quick_hwnd);
             }
 
+            hotkey::apply(&cfg.shortcuts);
             hotkey::start(app.handle().clone());
+            context_menu::set_enabled(cfg.general.context_menu);
+            context_menu::start(app.handle().clone());
             tray::setup(app)?;
             Ok(())
         })
@@ -99,6 +103,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::default_config,
             commands::save_config,
             commands::start_task,
             commands::cancel_task,
