@@ -320,17 +320,28 @@
         </div>
 
         <div class="tab-panel" data-panel="about">
-          <div class="about">
+          <div class="about-card">
             <div class="brand-mark big">译</div>
-            <div>
-              <h3>Translune 译境 <span class="muted" id="about-version"></span></h3>
-              <p class="hint">快速唤醒的 AI 翻译 / 润色桌面工具。Rust + Tauri 构建。</p>
-              <p class="hint">作者：Blinnnnnk</p>
+            <div class="about-meta">
+              <h3>Translune 译境 <span class="about-version" id="about-version"></span></h3>
+              <p class="about-sub">快速唤醒的 AI 翻译 / 润色桌面工具 · Rust + Tauri 构建</p>
+              <p class="about-author">作者：Blinnnnnk · MIT 许可</p>
             </div>
           </div>
-          <div class="shortcuts" id="about-shortcuts"></div>
-          <p class="hint"><b>Ctrl + 鼠标右键</b>：在任意软件中按住 Ctrl 点右键，光标处会弹出「Translune 翻译 / Translune 润色」菜单，点击后复制选中的文字并唤起小窗处理；点在菜单外即关闭，不会改变程序状态。可在「通用」页关闭该功能。</p>
-          <p class="hint">关闭窗口不会退出程序，图标常驻系统托盘；右键托盘图标可显示窗口、打开设置或退出。</p>
+
+          <div class="about-section">
+            <h4>快捷操作</h4>
+            <div class="shortcuts" id="about-shortcuts"></div>
+          </div>
+
+          <div class="about-section">
+            <h4>Ctrl + 鼠标右键</h4>
+            <div class="about-feature">
+              <p class="hint">在任意软件中按住 Ctrl 点右键，光标处会弹出「Translune 翻译 / Translune 润色」菜单，点击后复制选中的文字并唤起小窗处理；点在菜单外即关闭，不会改变程序状态。可在「通用」页关闭该功能。</p>
+            </div>
+          </div>
+
+          <p class="hint about-foot">关闭窗口不会退出程序，图标常驻系统托盘；右键托盘图标可显示窗口、打开设置或退出。</p>
         </div>
       </div>
       <div class="modal-foot">
