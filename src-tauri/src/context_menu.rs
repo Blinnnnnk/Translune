@@ -2,7 +2,8 @@
 //!
 //! Windows 不允许外部程序往其他软件的右键菜单里插入条目，所以这里用全局鼠标钩子
 //! 拦截「按住 Ctrl 的右键」，改弹我们自己的菜单；普通右键完全不受影响。
-//! 菜单项是自绘的（owner-draw），颜色跟随程序主题（深色 / 浅色），而不是系统主题。
+//! 菜单项是自绘的（owner-draw），颜色跟随程序主题（深色 / 浅色），而不是系统主题；
+//! 字体取系统菜单字体，尺寸按文字实际宽度收紧，尽量接近原生菜单的紧凑程度。
 
 use crate::{hotkey, inject, AppState};
 use std::ffi::c_void;
@@ -11,19 +12,21 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontW, CreateSolidBrush, DeleteObject, DrawTextW, FillRect, SelectObject, SetBkMode, SetTextColor,
-    CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE,
-    DT_VCENTER, FF_SWISS, FW_NORMAL, HBRUSH, HDC, HGDIOBJ, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
+    CreateCompatibleDC, CreateFontIndirectW, CreateFontW, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW,
+    FillRect, GetTextExtentPoint32W, SelectObject, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_PITCH, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FF_SWISS, FW_NORMAL, HBRUSH, HDC,
+    HGDIOBJ, HFONT, OUT_DEFAULT_PRECIS, TRANSPARENT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODS_SELECTED};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW,
-    GetMessageW, HHOOK, HWND_MESSAGE, MF_OWNERDRAW, MSLLHOOKSTRUCT, PostMessageW, RegisterClassW, SetWindowsHookExW,
+    GetMessageW, HHOOK, HWND_MESSAGE, MF_OWNERDRAW, MSLLHOOKSTRUCT, NONCLIENTMETRICSW, PostMessageW, RegisterClassW,
+    SetWindowsHookExW, SPI_GETNONCLIENTMETRICS, SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     TPM_LEFTBUTTON, TPM_RETURNCMD, TrackPopupMenu, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WNDCLASSW, WM_APP,
     WM_DRAWITEM, WM_MEASUREITEM, WM_RBUTTONDOWN, MSG,
 };
@@ -35,13 +38,16 @@ static CLICK_X: AtomicIsize = AtomicIsize::new(0);
 static CLICK_Y: AtomicIsize = AtomicIsize::new(0);
 static PREV_HWND: AtomicIsize = AtomicIsize::new(0);
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
-/// 自绘用：当前主题的配色（COLORREF）与字体句柄
+/// 自绘用：当前主题的配色（COLORREF）、字体句柄与菜单项尺寸
 static MENU_BG: AtomicU32 = AtomicU32::new(0);
 static MENU_TEXT: AtomicU32 = AtomicU32::new(0);
 static MENU_HOVER_BG: AtomicU32 = AtomicU32::new(0);
 static MENU_HOVER_TEXT: AtomicU32 = AtomicU32::new(0);
 static MENU_FONT: AtomicIsize = AtomicIsize::new(0);
 static MENU_DPI: AtomicU32 = AtomicU32::new(96);
+static MENU_ITEM_W: AtomicU32 = AtomicU32::new(0);
+static MENU_ITEM_H: AtomicU32 = AtomicU32::new(0);
+static MENU_PAD_X: AtomicU32 = AtomicU32::new(14);
 
 const WM_SHOW_MENU: u32 = WM_APP + 1;
 const ID_TRANSLATE: usize = 1;
@@ -87,8 +93,24 @@ fn apply_theme() {
     }
 }
 
+/// 菜单字体：优先用系统菜单字体（与原生菜单一致），取不到时退回 Segoe UI
 unsafe fn create_menu_font(dpi: u32) -> HFONT {
-    let height = -((14.0 * dpi as f32 / 96.0).round()) as i32;
+    let mut ncm = NONCLIENTMETRICSW::default();
+    ncm.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+    let ok = SystemParametersInfoW(
+        SPI_GETNONCLIENTMETRICS,
+        ncm.cbSize,
+        Some(&mut ncm as *mut _ as *mut c_void),
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+    )
+    .is_ok();
+    if ok {
+        let font = CreateFontIndirectW(&ncm.lfMenuFont);
+        if font.0 as isize != 0 {
+            return font;
+        }
+    }
+    let height = -((12.0 * dpi as f32 / 96.0).round()) as i32;
     CreateFontW(
         height,
         0,
@@ -107,11 +129,22 @@ unsafe fn create_menu_font(dpi: u32) -> HFONT {
     )
 }
 
+/// 量出文字的实际像素尺寸，用来把菜单项收紧到刚好容纳文字
+unsafe fn text_size(font: HFONT, text: &str) -> (i32, i32) {
+    let hdc: HDC = CreateCompatibleDC(HDC(std::ptr::null_mut()));
+    let old = SelectObject(hdc, HGDIOBJ(font.0 as *mut c_void));
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let mut size = SIZE { cx: 0, cy: 0 };
+    let _ = GetTextExtentPoint32W(hdc, &wide, &mut size);
+    SelectObject(hdc, old);
+    let _ = DeleteDC(hdc);
+    (size.cx, size.cy)
+}
+
 unsafe fn on_measure_item(lparam: LPARAM) {
     let mis = &mut *(lparam.0 as *mut MEASUREITEMSTRUCT);
-    let scale = MENU_DPI.load(Ordering::SeqCst) as f32 / 96.0;
-    mis.itemWidth = (210.0 * scale) as u32;
-    mis.itemHeight = (36.0 * scale) as u32;
+    mis.itemWidth = MENU_ITEM_W.load(Ordering::SeqCst);
+    mis.itemHeight = MENU_ITEM_H.load(Ordering::SeqCst);
 }
 
 unsafe fn on_draw_item(lparam: LPARAM) {
@@ -129,8 +162,7 @@ unsafe fn on_draw_item(lparam: LPARAM) {
         return;
     }
     let font = MENU_FONT.load(Ordering::SeqCst);
-    let scale = MENU_DPI.load(Ordering::SeqCst) as f32 / 96.0;
-    let pad = (16.0 * scale) as i32;
+    let pad = MENU_PAD_X.load(Ordering::SeqCst) as i32;
     let mut rc = dis.rcItem;
     rc.left += pad;
     rc.right -= pad;
@@ -152,59 +184,74 @@ pub fn set_enabled(enabled: bool) {
 
 pub fn start(app: AppHandle) {
     let _ = APP.set(app);
+    // 菜单线程：独立的消息循环与消息专用窗口（菜单所有者，负责自绘）
+    std::thread::Builder::new()
+        .name("translune-menu".into())
+        .spawn(|| unsafe { menu_thread() })
+        .ok();
+    // 钩子线程：只负责拦截 Ctrl + 右键；菜单在另一个线程里弹出，互不影响
     std::thread::Builder::new()
         .name("translune-context-menu".into())
-        .spawn(|| unsafe {
-            let hmod = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
-            let hinst = HINSTANCE(hmod.0);
-            let class = w!("TransluneMenuWindow");
-            let wc = WNDCLASSW {
-                lpfnWndProc: Some(menu_wnd_proc),
-                hInstance: hinst,
-                lpszClassName: class,
-                ..Default::default()
-            };
-            let _ = RegisterClassW(&wc);
-            // 消息专用窗口：菜单的所有者，负责自绘菜单项，同时接收「显示菜单」的消息
-            let hwnd = CreateWindowExW(
-                Default::default(),
-                class,
-                w!("Translune"),
-                Default::default(),
-                0,
-                0,
-                0,
-                0,
-                HWND_MESSAGE,
-                None,
-                hinst,
-                None,
-            );
-            let Ok(hwnd) = hwnd else {
-                eprintln!("[translune] 无法创建菜单窗口");
-                return;
-            };
-            MENU_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
-
-            let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
-            let Ok(hook) = hook else {
-                eprintln!("[translune] 无法安装鼠标钩子");
-                return;
-            };
-
-            let mut msg: MSG = std::mem::zeroed();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                if msg.message == WM_SHOW_MENU {
-                    // 在消息循环里弹菜单，而不是在钩子回调里，避免重入
-                    show_menu();
-                    continue;
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            let _ = UnhookWindowsHookEx(hook);
-        })
+        .spawn(|| unsafe { hook_thread() })
         .ok();
+}
+
+unsafe fn menu_thread() {
+    let hmod = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+    let hinst = HINSTANCE(hmod.0);
+    let class = w!("TransluneMenuWindow");
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(menu_wnd_proc),
+        hInstance: hinst,
+        lpszClassName: class,
+        ..Default::default()
+    };
+    let _ = RegisterClassW(&wc);
+    let hwnd = CreateWindowExW(
+        Default::default(),
+        class,
+        w!("Translune"),
+        Default::default(),
+        0,
+        0,
+        0,
+        0,
+        HWND_MESSAGE,
+        None,
+        hinst,
+        None,
+    );
+    let Ok(hwnd) = hwnd else {
+        eprintln!("[translune] 无法创建菜单窗口");
+        return;
+    };
+    MENU_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+
+    let mut msg: MSG = std::mem::zeroed();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        if msg.message == WM_SHOW_MENU {
+            show_menu();
+            continue;
+        }
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+
+unsafe fn hook_thread() {
+    let hmod = GetModuleHandleW(PCWSTR::null()).unwrap_or_default();
+    let hinst = HINSTANCE(hmod.0);
+    let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
+    let Ok(hook) = hook else {
+        eprintln!("[translune] 无法安装鼠标钩子");
+        return;
+    };
+    let mut msg: MSG = std::mem::zeroed();
+    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    let _ = UnhookWindowsHookEx(hook);
 }
 
 unsafe extern "system" fn menu_wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -254,8 +301,21 @@ unsafe fn show_menu() {
 
     let dpi = GetDpiForSystem().max(96);
     MENU_DPI.store(dpi, Ordering::SeqCst);
+    let scale = dpi as f32 / 96.0;
+    let pad_x = (14.0 * scale).round() as u32;
+    let pad_y = (6.0 * scale).round() as i32;
+    MENU_PAD_X.store(pad_x, Ordering::SeqCst);
     let font = create_menu_font(dpi);
     MENU_FONT.store(font.0 as isize, Ordering::SeqCst);
+    // 按文字实际宽度收紧：刚好容纳最长的一项
+    let (mut text_w, mut text_h) = (0i32, 0i32);
+    for id in [ID_TRANSLATE, ID_POLISH] {
+        let (w, h) = text_size(font, item_text(id));
+        text_w = text_w.max(w);
+        text_h = text_h.max(h);
+    }
+    MENU_ITEM_W.store((text_w + pad_x as i32 * 2).max(1) as u32, Ordering::SeqCst);
+    MENU_ITEM_H.store((text_h + pad_y * 2).max(1) as u32, Ordering::SeqCst);
 
     let x = CLICK_X.load(Ordering::SeqCst) as i32;
     let y = CLICK_Y.load(Ordering::SeqCst) as i32;
@@ -268,12 +328,21 @@ unsafe fn show_menu() {
     }
     MENU_OPEN.store(false, Ordering::SeqCst);
 
+    let prev = PREV_HWND.load(Ordering::SeqCst);
     let mode = match cmd.0 as usize {
         ID_TRANSLATE => "translate",
         ID_POLISH => "polish",
-        _ => return,
+        _ => {
+            // 没有选中任何项（点在菜单外或按 Esc）：只把焦点还给原来的软件，
+            // 不唤起任何窗口，程序自身状态（最小化 / 托盘 / 隐藏）保持不变
+            if prev != 0 {
+                std::thread::spawn(move || {
+                    inject::force_foreground(prev);
+                });
+            }
+            return;
+        }
     };
-    let prev = PREV_HWND.load(Ordering::SeqCst);
     let Some(app) = APP.get().cloned() else { return };
     std::thread::spawn(move || {
         // 菜单抢过焦点：先切回原软件，再复制选中的文字
