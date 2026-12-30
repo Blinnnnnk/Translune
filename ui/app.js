@@ -11,10 +11,11 @@
   const PREVIEW = {
     version: 'preview',
     autoRule: '自动：非中文→中文 / 中文→英文',
+    systemTheme: 'dark',
     config: {
       api: { provider: 'deepseek', baseUrl: 'https://api.deepseek.com', apiKey: '', model: 'deepseek-flash', temperature: 0.3, format: 'chat' },
       general: {
-        theme: 'dark', autoHide: false, alwaysOnTop: false, autoStart: false, startHidden: false,
+        theme: 'system', autoHide: false, alwaysOnTop: false, autoStart: false, startHidden: false,
         autoTranslate: true, showDiff: true, wordDetail: true, autoSwitchModel: true, contextMenu: true, fontSize: 15, sourceLang: 'auto', targetLang: 'auto',
         lastMode: 'translate', lastStyle: 'general',
       },
@@ -81,11 +82,14 @@
       return id;
     }
     if (cmd === 'get_history') return PREVIEW.history;
+    if (cmd === 'get_system_theme') {
+      return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    }
     if (cmd === 'default_config') {
       return {
         api: { ...PREVIEW.config.api },
         general: {
-          theme: 'dark', autoHide: true, alwaysOnTop: false, autoStart: false, startHidden: false,
+          theme: 'system', autoHide: true, alwaysOnTop: false, autoStart: false, startHidden: false,
           autoTranslate: true, showDiff: true, wordDetail: true, autoSwitchModel: true, contextMenu: true, fontSize: 15,
           sourceLang: 'auto', targetLang: 'auto', lastMode: 'translate', lastStyle: 'general',
         },
@@ -169,6 +173,7 @@
     modelView: 'list',
     editingModelId: null,
     defaultShortcuts: null,
+    systemTheme: 'light',
     shortcutsDraft: null,
     capturing: null,
   };
@@ -437,13 +442,20 @@
   const ICON_MOON = '<svg viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a7 7 0 1 0 10.5 10.5z"/></svg>';
   const ICON_SUN = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
 
+  // 实际生效的外观：主题设为「跟随系统」时取系统当前外观
+  function effectiveTheme() {
+    const t = state.config.general.theme;
+    return t === 'system' ? (state.systemTheme === 'light' ? 'light' : 'dark') : t === 'light' ? 'light' : 'dark';
+  }
+
   function applyAppearance() {
     const g = state.config.general;
-    document.documentElement.dataset.theme = g.theme;
+    const theme = effectiveTheme();
+    document.documentElement.dataset.theme = theme;
     const themeBtn = $('btn-theme');
     if (themeBtn) {
-      themeBtn.innerHTML = g.theme === 'dark' ? ICON_SUN : ICON_MOON;
-      themeBtn.title = g.theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
+      themeBtn.innerHTML = theme === 'dark' ? ICON_SUN : ICON_MOON;
+      themeBtn.title = theme === 'dark' ? '切换到浅色主题' : '切换到深色主题';
     }
     document.documentElement.style.setProperty('--fs', g.fontSize + 'px');
     const provider = PROVIDERS.find((p) => p.id === state.config.api.provider);
@@ -1741,7 +1753,8 @@
     });
 
     $('btn-theme').addEventListener('click', () => {
-      state.config.general.theme = state.config.general.theme === 'dark' ? 'light' : 'dark';
+      // 标题栏按钮始终切到另一个明确的主题（不再回到「跟随系统」）
+      state.config.general.theme = effectiveTheme() === 'dark' ? 'light' : 'dark';
       applyAppearance();
       persistSoon();
     });
@@ -1881,6 +1894,16 @@
     window.addEventListener('focus', () => {
       state.hasFocus = true;
       state.focusAt = Date.now();
+      // 主题为「跟随系统」时，窗口重新获得焦点就再读一次系统外观
+      if (state.config && state.config.general.theme === 'system') {
+        invoke('get_system_theme').then((t) => {
+          const v = t === 'light' ? 'light' : 'dark';
+          if (v !== state.systemTheme) {
+            state.systemTheme = v;
+            applyAppearance();
+          }
+        }).catch(() => {});
+      }
     });
     window.addEventListener('blur', () => {
       const g = state.config && state.config.general;
@@ -1896,6 +1919,7 @@
     state.config = data.config;
     state.builtinStyles = data.builtinStyles || [];
     state.defaultShortcuts = data.defaultShortcuts || null;
+    state.systemTheme = data.systemTheme === 'light' ? 'light' : 'dark';
     state.langs = data.langs || [];
     state.history = data.history || [];
     state.version = data.version;

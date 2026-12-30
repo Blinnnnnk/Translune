@@ -104,6 +104,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
             commands::default_config,
+            commands::get_system_theme,
             commands::save_config,
             commands::start_task,
             commands::cancel_task,

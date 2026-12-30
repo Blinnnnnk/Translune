@@ -24,6 +24,8 @@ pub struct Bootstrap {
     pub auto_rule: String,
     /// 默认快捷键，供「恢复默认」使用
     pub default_shortcuts: config::ShortcutConfig,
+    /// 当前系统外观（"dark" / "light"），供「跟随系统」主题使用
+    pub system_theme: String,
 }
 
 #[derive(Deserialize)]
@@ -118,7 +120,14 @@ pub fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
         version: env!("CARGO_PKG_VERSION"),
         auto_rule: langs::auto_target_rule().1,
         default_shortcuts: config::ShortcutConfig::default(),
+        system_theme: config::system_theme().to_string(),
     }
+}
+
+/// 当前系统外观，供「跟随系统」主题在运行期间刷新
+#[tauri::command]
+pub fn get_system_theme() -> String {
+    config::system_theme().to_string()
 }
 
 /// 出厂默认配置（模型 API 同样为默认值），供「恢复默认设置」使用；

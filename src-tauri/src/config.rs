@@ -68,6 +68,20 @@ impl Default for ApiConfig {
 }
 
 /// 用户保存的模型配置：可在主界面右下角切换
+/// 当前系统外观：读取「设置 → 个性化 → 颜色 → 选择模式」中的应用模式。
+/// 返回 "dark" 或 "light"；读不到时按浅色处理。
+pub fn system_theme() -> &'static str {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(key) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize") {
+        if let Ok(v) = key.get_value::<u32, _>("AppsUseLightTheme") {
+            return if v == 0 { "dark" } else { "light" };
+        }
+    }
+    "light"
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SavedModel {
@@ -111,7 +125,8 @@ pub struct GeneralConfig {
 impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
+            // 默认跟随系统外观（深色 / 浅色）
+            theme: "system".into(),
             auto_hide: true,
             always_on_top: false,
             auto_start: false,
