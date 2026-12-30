@@ -1018,6 +1018,7 @@
   const ABOUT_SHORTCUTS = [
     ['wake', '在任意软件中唤醒并翻译选中文字'],
     ['show', '显示 / 聚焦主窗口'],
+    ['contextmenu', '在光标处弹出 Translune 翻译 / 润色菜单'],
     ['replace', '把结果替换回原软件中的选中文字'],
     ['rerun', '立即重新生成'],
     ['toggleMode', '切换翻译 / 润色'],
@@ -1032,7 +1033,9 @@
     host.textContent = '';
     for (const [key, label] of ABOUT_SHORTCUTS) {
       const row = el('div');
-      for (const part of splitShortcut(sc(key))) row.appendChild(el('kbd', '', part));
+      // Ctrl + 鼠标右键不是键盘快捷键，单独渲染
+      const parts = key === 'contextmenu' ? ['Ctrl', '鼠标右键'] : splitShortcut(sc(key));
+      for (const part of parts) row.appendChild(el('kbd', '', part));
       row.appendChild(el('span', '', label));
       host.appendChild(row);
     }
